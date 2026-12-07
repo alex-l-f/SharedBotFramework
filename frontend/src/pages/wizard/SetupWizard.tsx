@@ -53,6 +53,7 @@ function initialState(): WizardState {
         crisis_message: DEFAULT_CRISIS_MESSAGE,
         block_message: DEFAULT_BLOCK_MESSAGE,
         safe_reply: DEFAULT_SAFE_REPLY,
+        self_harm_judge: true,
       },
       ui: { title: '', welcome: '', starters: [], require_profile: false, show_viewer: true },
     },
@@ -683,6 +684,15 @@ function SafetyStep({
             }
           >
             <textarea rows={6} value={s.crisis_message} onChange={(e) => onSafety({ crisis_message: e.target.value })} />
+            {s.crisis_message.trim() && (
+              <label className="checkbox-row">
+                <input type="checkbox" checked={s.self_harm_judge ?? true} onChange={(e) => onSafety({ self_harm_judge: e.target.checked })} />
+                <span>
+                  Also catch indirect wording with an LLM judge (recommended) — e.g. "everyone would be better off without me", which
+                  classifiers such as SAFER often miss. One small model call per message.
+                </span>
+              </label>
+            )}
           </Field>
           <Field label="When the agent's reply is flagged">
             <div className="choice-list">

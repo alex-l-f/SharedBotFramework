@@ -281,7 +281,8 @@ def course_page_problem(url: str, scorm_root: str) -> str | None:
     if not m:
         return "its link is not a course-viewer link"
     package, lesson_id = m.groups()
-    pkg_dir = Path(scorm_root or ".") / package
+    from ...settings import scorm_path
+    pkg_dir = (scorm_path(scorm_root) or Path(".")) / package
     if not (pkg_dir / "imsmanifest.xml").is_file():
         return f"its e-learning package ({package}) is not installed"
     index = pkg_dir / "scormcontent" / "index.html"

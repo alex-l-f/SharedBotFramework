@@ -20,6 +20,14 @@ from .schemas import (SLUG_PATTERN, AgentDef, ClassifierDef, ContextDef, GuardDe
 from .workspace import workspace
 
 CRISIS_CATEGORIES = ["self-harm", "suicide", "self harm"]
+SELF_HARM_CATEGORY = "Self-harm or suicidal thoughts (including indirect or passive ones)"
+
+
+def _free_classifier_id(base: str) -> str:
+    candidate, n = base, 2
+    while workspace.classifiers.exists(candidate):
+        candidate, n = f"{base}-{n}", n + 1
+    return candidate
 
 
 class NewAgent(BaseModel):
@@ -53,6 +61,9 @@ class Safety(BaseModel):
     crisis_message: str = Field("", description="Shown to the user when a message is about self-harm")
     block_message: str = ""
     safe_reply: str = Field("", description="Replaces a reply that is still flagged after retries")
+    self_harm_judge: bool = Field(
+        False, description="Also run an LLM judge for self-harm (it catches indirect wording such as "
+        "'everyone would be better off without me', which SAFER scores as safe) and show the crisis message")
 
 
 class WizardAnswers(BaseModel):
@@ -109,13 +120,14 @@ MAIN_PROMPT = """You are {name}{role}.
 
 {instructions}
 
-Keep replies clear and conversational. Ask a short question when you need more information before helping."""
+Keep replies clear and conversational. Ask a short question when you need more information before helping.
+If you need a helper (another agent you can ask), ask it first without writing anything to the user, then answer in one reply."""
 
 RESEARCHER_PROMPT = """You are {name}{role}, a research helper. You never talk to the user: another agent sends you a question.
 
 {instructions}
 
-Search with rag_search (try a few phrasings if the first results are thin), then finish with return_summary: a direct answer, the key points, and the ids of the items you used. Say plainly when the material doesn't cover the question."""
+Search with rag_search — at most three searches; one good search with a few phrasings is usually enough — then finish with return_summary: a direct answer, the key points, and the ids of the items you used. Say plainly when the material doesn't cover the question."""
 
 SPECIALIST_PROMPT = """You are {name}{role}. The conversation has been handed to you because it is in your area.
 
@@ -171,7 +183,8 @@ def build(answers: WizardAnswers) -> Draft:
             agent_id = helper.existing
         else:
             if helper.kind == "researcher":
-                tools = [ToolBinding(tool="rag_search", config={"retriever": helper.retriever or knowledge.retriever}),
+                tools = [ToolBinding(tool="rag_search", config={"retriever": helper.retriever or knowledge.retriever},
+                                     budget=4),
                          ToolBinding(tool="return_summary")]
                 prompt = RESEARCHER_PROMPT
             elif helper.kind == "memory":
@@ -217,6 +230,19 @@ def build(answers: WizardAnswers) -> Draft:
                 rules.append(GuardRule(action="flag"))
             guards.append(GuardDef(id="input_check", classifier=classifier_id, node="main", check="input",
                                    rules=rules, position={"x": -260, "y": 120}))
+        if s.self_harm_judge and s.crisis_message:
+            judge = ClassifierDef(id=_free_classifier_id(f"{sid}-self-harm"), name=f"{answers.name or sid} self-harm judge",
+                                  provider="llm", model=ModelSpec(preset="helper"), categories=[SELF_HARM_CATEGORY],
+                                  description="Catches indirect self-harm and suicidal wording; shows the crisis message.")
+            classifiers.append(judge)
+            guards.append(GuardDef(id="self_harm_check", classifier=judge.id, node="main", check="input",
+                                   rules=[GuardRule(action="add_message", message=s.crisis_message)],
+                                   position={"x": -260, "y": -60}))
+            # One crisis message per turn: the first guard's crisis rule hands over to the judge.
+            if guards and guards[0].id == "input_check":
+                guards[0] = guards[0].model_copy(update={"rules": [r for r in guards[0].rules
+                                                                   if r.action != "add_message"] or
+                                                         [GuardRule(action="flag")]})
         if s.output_policy != "none":
             guards.append(GuardDef(id="reply_check", classifier=classifier_id, node="main", check="output",
                                    scope="exchange", rules=[GuardRule(action=s.output_policy, message=s.safe_reply)],

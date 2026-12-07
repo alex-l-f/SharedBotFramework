@@ -15,8 +15,9 @@ import uvicorn
 parser = argparse.ArgumentParser()
 parser.add_argument("--botbase", default=r"E:\Experiments\BotBase")
 parser.add_argument("--port", type=int, default=8201)
+parser.add_argument("--index-dir", help="folder holding processed_resources/ (default: --botbase)")
 args = parser.parse_args()
 
-os.chdir(args.botbase)
+os.chdir(args.index_dir or args.botbase)
 sys.path.insert(0, args.botbase)
 uvicorn.run("embedding_service:app", host="127.0.0.1", port=args.port, workers=1)

@@ -76,8 +76,9 @@ def public_resource(library: str, row: dict) -> dict:
 class EmbeddingServiceBackend:
     def __init__(self, url: str, processed_root: str, file_root: str, labels: dict):
         self.url = url.rstrip("/")
-        self.processed_root = Path(processed_root) if processed_root else None
-        self.file_root = Path(file_root).resolve() if file_root else None
+        from ..settings import data_path
+        self.processed_root = data_path(processed_root)
+        self.file_root = data_path(file_root).resolve() if file_root else None
         self.labels = labels
 
     def _db_path(self, library: str) -> Path | None:

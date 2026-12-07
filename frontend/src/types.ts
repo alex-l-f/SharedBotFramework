@@ -311,6 +311,8 @@ export interface WizardAnswers {
     crisis_message: string;
     block_message: string;
     safe_reply: string;
+    /** Also an LLM judge for self-harm, which catches indirect wording; it shows the crisis message. */
+    self_harm_judge: boolean;
   };
   ui: UIConfig;
 }

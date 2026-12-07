@@ -16,6 +16,7 @@ Compiled nodes → ADK objects.
 from __future__ import annotations
 
 import logging
+import re
 import time
 from typing import Any, Awaitable, Callable
 
@@ -49,6 +50,14 @@ def _visible_text(content) -> str:
     if not content or not content.parts:
         return ""
     return "\n".join(p.text for p in content.parts if p.text and not p.thought).strip()
+
+
+def _only_tool_names(text: str, content) -> bool:
+    """True when the response calls tools and its text is nothing but those
+    tools' names (with stray quotes, backticks or punctuation)."""
+    called = {p.function_call.name for p in (content.parts or []) if p.function_call and p.function_call.name}
+    words = [w for w in re.split(r"[\s`'\"*:;,.()\[\]]+", text) if w]
+    return bool(called and words) and all(w in called for w in words)
 
 
 async def _execute(run: AgentRun, name: str, binding: ToolBinding | None,
@@ -134,6 +143,11 @@ async def _deliver_text_reply(callback_context, llm_response):
     if run is None or not llm_response.content or llm_response.partial:
         return None
     text = _visible_text(llm_response.content)
+    if text and _only_tool_names(text, llm_response.content):
+        # Some models (Inkling 2 Mini) echo the name of the tool they are
+        # calling as plain text beside the call; it isn't a reply.
+        run.trace("text_reply", {"delivered": False, "dropped": "tool name echo", "chars": len(text)})
+        return None
     if text:
         from ..safety import deliver_checked
         error = await deliver_checked(run, text)

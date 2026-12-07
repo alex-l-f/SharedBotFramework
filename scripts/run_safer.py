@@ -20,7 +20,10 @@ parser.add_argument("--mira", default=r"E:\MIRA_Staging\ChattyMIRA")
 parser.add_argument("--port", type=int, default=8100)
 args = parser.parse_args()
 
+# MIRA's ChattyMIRA folder (checkpoint in dist/), or a folder holding safer_service.py and the checkpoint.
 dist = os.path.join(args.mira, "dist")
+if not os.path.isdir(dist):
+    dist = args.mira
 os.environ.setdefault("SAFER_CHECKPOINT_DIR", dist)
 sys.path.insert(0, dist)
 uvicorn.run("safer_service:app", host="127.0.0.1", port=args.port, workers=1)

@@ -34,7 +34,7 @@ class KnowledgeSettings(BaseModel):
     ``embedding_service``: BotBase's embedding service. ``url`` is its base
     URL; ``processed_root`` holds one folder per library with its
     ``database.db``; ``file_root`` is where resource files (``source_path``)
-    resolve.
+    resolve. Relative folders are inside the data folder.
 
     ``datasets``: this framework's own datasets (library id = dataset id).
     A tool binding can pick either backend for itself.
@@ -81,11 +81,25 @@ class Settings(BaseModel):
     processing_workers: int = 3
     processing_llm_calls: int = 8
     static_mounts: list[StaticMount] = Field(default_factory=list)
-    # Where the open_course_page tool looks for SCORM packages.
+    # Where the open_course_page tool looks for SCORM packages (a relative
+    # path is inside the data folder, e.g. "scorm" for <data>/scorm).
     scorm_root: str = ""
 
 
 SETTINGS_FILE = WORKSPACE / "settings.yaml"
+
+
+def scorm_path(root: str | None = None) -> Path | None:
+    """The SCORM packages folder (``scorm_root``; relative = inside the data folder)."""
+    return data_path(get_settings().scorm_root if root is None else root)
+
+
+def data_path(value: str | None) -> Path | None:
+    """A folder setting: absolute as given, relative = inside the data folder, empty = none."""
+    if not value:
+        return None
+    path = Path(value)
+    return path if path.is_absolute() else DATA_DIR / path
 
 
 @lru_cache(maxsize=1)

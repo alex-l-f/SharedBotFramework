@@ -21,7 +21,7 @@ frontend/dist/
 node_modules/
 
 # --- Runtime data (chats, traces, memory, accounts, datasets, embedding cache)
-data/
+/data/
 *.db
 *.db-shm
 *.db-wal
@@ -29,7 +29,7 @@ data/
 *.sqlite3
 
 # --- Generated from workspace/classifiers (NeMo Guardrails configs)
-workspace/
+/workspace/
 
 .claude/
 
@@ -45,12 +45,12 @@ services/nemo_guardrails/venv/
 *.gguf
 *.onnx
 model_cache/
-models/
+/models/
 .cache/
 
 # --- Logs
 *.log
-logs/
+/logs/
 runtime_logs/
 
 # --- Temporary and OS files

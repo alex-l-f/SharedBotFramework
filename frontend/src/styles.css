@@ -3715,3 +3715,15 @@ button.user-chip:hover {
   border-color: var(--accent);
   background: var(--accent-soft);
 }
+
+/* A checkbox with a sentence beside it (setup wizard). */
+.checkbox-row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  margin-top: 8px;
+  font-size: 13px;
+}
+.checkbox-row input {
+  margin-top: 3px;
+}

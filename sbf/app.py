@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 import logging
 import mimetypes
 from pathlib import Path
@@ -40,7 +41,8 @@ from .runtime import CompileError, compile_system, get_engine
 from .runtime.history import events_to_messages
 from .runtime.prompts import render_instruction
 from .schemas import AgentDef, MemorySchema, SystemDef
-from .settings import DATA_DIR, ROOT, WORKSPACE, Settings, get_settings, save_settings, settings_version
+from .settings import (DATA_DIR, ROOT, WORKSPACE, Settings, get_settings, save_settings, scorm_path,
+                       settings_version)
 from .tools import catalog, discover
 from .workspace import Conflict, NotFound, expected_version, workspace
 
@@ -397,11 +399,11 @@ def knowledge_file(library: str, oid: int, backend: str | None = None):
 @app.get("/scorm/{package}/{path:path}")
 def scorm(package: str, path: str):
     """SCORM packages under settings.scorm_root (only dirs with imsmanifest.xml)."""
-    root = get_settings().scorm_root
-    if not root:
+    root = scorm_path()
+    if root is None:
         raise HTTPException(404)
-    pkg = (Path(root) / package).resolve()
-    if pkg.parent != Path(root).resolve() or not (pkg / "imsmanifest.xml").is_file():
+    pkg = (root / package).resolve()
+    if pkg.parent != root.resolve() or not (pkg / "imsmanifest.xml").is_file():
         raise HTTPException(404)
     target = (pkg / path).resolve()
     if pkg not in target.parents or not target.is_file():
@@ -703,6 +705,22 @@ async def _startup():
     processor.start()
     sim_runner.resume()
     _background.add(asyncio.get_running_loop().create_task(sweep_unsaved()))
+    if os.getenv("SBF_PREWARM", "").lower() in ("1", "true", "yes", "on"):
+        _background.add(asyncio.get_running_loop().create_task(_prewarm()))
+
+
+async def _prewarm() -> None:
+    """Load the default embedding model now rather than on the first search
+    (scripts/start_all.py sets SBF_PREWARM=1)."""
+    from .rag.embed import _st_model
+    spec = get_settings().embedders.get(get_settings().default_embedder)
+    if spec is None or spec.provider != "sentence_transformers":
+        return
+    try:
+        await asyncio.to_thread(_st_model, spec.model)
+        log.info("embedding model %s loaded", spec.model)
+    except Exception:
+        log.exception("could not load the embedding model %s", spec.model)
 
 
 @app.on_event("shutdown")

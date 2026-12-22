@@ -22,10 +22,20 @@ const FALLBACK: Record<number, string> = {
   429: "You're going a bit fast. Wait a moment and try again.",
 };
 
-/** The token of the page's own address (/c/<token>). */
+// The page's own address: /c/<token>, or <base>/c/<token> behind a reverse
+// proxy that serves the app under a path (e.g. /r2mr/c/<token>).
+const PAGE_PATH = /^(.*)\/c\/([^/?#]+)\/?$/;
+
+/** The token of the page's own address. */
 export function tokenFromPath(pathname: string): string {
-  const m = /^\/c\/([^/?#]+)/.exec(pathname);
-  return m ? decodeURIComponent(m[1]) : '';
+  const m = PAGE_PATH.exec(pathname);
+  return m ? decodeURIComponent(m[2]) : '';
+}
+
+/** The path the app is served under ('' at the root), from the page's own address. */
+export function baseFromPath(pathname: string): string {
+  const m = PAGE_PATH.exec(pathname);
+  return m ? m[1] : '';
 }
 
 /** A message for any thrown value. */
@@ -53,8 +63,8 @@ async function toError(res: Response): Promise<PublicError> {
   return new PublicError(res.status, message || FALLBACK[res.status] || 'Something went wrong. Please try again.');
 }
 
-export function publicApi(token: string) {
-  const base = `/api/public/${encodeURIComponent(token)}`;
+export function publicApi(token: string, root = '') {
+  const base = `${root}/api/public/${encodeURIComponent(token)}`;
 
   async function open(method: string, path: string, body: unknown, accept: string, signal?: AbortSignal): Promise<Response> {
     const headers: Record<string, string> = { Accept: accept };

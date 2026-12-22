@@ -8,6 +8,7 @@ import { useLoad } from '../../lib/hooks';
 import { usePresence } from '../../lib/presence';
 import { clipText, fmtDateTime, isEqual, toDisplay, toInline } from '../../lib/util';
 import type { DatasetDetail, DatasetItem, FieldDef } from '../../types';
+import { withBase } from '../../lib/base';
 
 const PAGE = 50;
 
@@ -274,7 +275,7 @@ function ItemDrawer({
             </a>
           )}
           {item.url && !item.url.startsWith('/api/datasets/') && (
-            <a className="badge badge-neutral" href={item.url} target="_blank" rel="noreferrer">
+            <a className="badge badge-neutral" href={withBase(item.url)} target="_blank" rel="noreferrer">
               url ↗
             </a>
           )}

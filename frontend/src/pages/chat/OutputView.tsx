@@ -4,6 +4,7 @@ import { mediaKind } from '../../lib/media';
 import { toInline } from '../../lib/util';
 import type { ChatOutput, FileOutput, ViewerOutput } from '../../types';
 import type { ChatItem } from './useChat';
+import { withBase } from '../../lib/base';
 
 function FileCard({ o }: { o: FileOutput }) {
   const kind = mediaKind(o);
@@ -25,14 +26,14 @@ function FileCard({ o }: { o: FileOutput }) {
         </div>
       </div>
       {o.note && <div className="output-note">{o.note}</div>}
-      {kind === 'video' && <video className="output-media" controls preload="metadata" src={o.url} />}
-      {kind === 'audio' && <audio className="output-audio" controls preload="metadata" src={o.url} />}
+      {kind === 'video' && <video className="output-media" controls preload="metadata" src={withBase(o.url)} />}
+      {kind === 'audio' && <audio className="output-audio" controls preload="metadata" src={withBase(o.url)} />}
       {kind === 'image' && (
-        <a href={o.url} target="_blank" rel="noreferrer">
-          <img className="output-media" src={o.url} alt={o.title} />
+        <a href={withBase(o.url)} target="_blank" rel="noreferrer">
+          <img className="output-media" src={withBase(o.url)} alt={o.title} />
         </a>
       )}
-      {kind === 'pdf' && showPdf && <iframe className="output-pdf" src={o.url} title={o.title} />}
+      {kind === 'pdf' && showPdf && <iframe className="output-pdf" src={withBase(o.url)} title={o.title} />}
       {o.summary && <div className="muted small output-summary">{o.summary}</div>}
       <div className="output-actions">
         {kind === 'pdf' && (
@@ -40,10 +41,10 @@ function FileCard({ o }: { o: FileOutput }) {
             {showPdf ? 'Hide preview' : 'Preview'}
           </button>
         )}
-        <a className="btn btn-sm" href={o.url} target="_blank" rel="noreferrer">
+        <a className="btn btn-sm" href={withBase(o.url)} target="_blank" rel="noreferrer">
           Open
         </a>
-        <a className="btn btn-sm btn-ghost" href={o.url} download={name || true}>
+        <a className="btn btn-sm btn-ghost" href={withBase(o.url)} download={name || true}>
           Download
         </a>
       </div>
@@ -73,7 +74,7 @@ function ViewerCard({ o, onOpen }: { o: ViewerOutput; onOpen?: (o: ViewerOutput)
             Open in viewer
           </button>
         )}
-        <a className="btn btn-sm" href={o.url} target="_blank" rel="noreferrer">
+        <a className="btn btn-sm" href={withBase(o.url)} target="_blank" rel="noreferrer">
           New tab
         </a>
       </div>

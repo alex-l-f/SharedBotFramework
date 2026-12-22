@@ -43,6 +43,7 @@ export function NodeContextEditor({ value, onChange }: { value: ContextDef[]; on
                 {c.condition && <Badge tone="muted" title={c.condition}>if …</Badge>}
                 {c.scope_state_key && <Badge tone="muted" title="Scope from session state">scope: {c.scope_state_key}</Badge>}
                 {c.budget != null && <Badge tone="muted">{c.budget.toLocaleString()} chars</Badge>}
+                {c.gate && <Badge tone="muted" title={c.gate}>gated</Badge>}
               </span>
               <span className="tool-card-actions">
                 <button type="button" className="btn btn-ghost btn-icon" title="Move up" disabled={i === 0} onClick={() => move(i, -1)}>
@@ -97,8 +98,25 @@ export function NodeContextEditor({ value, onChange }: { value: ContextDef[]; on
                     <input className="mono" value={c.scope_state_key} placeholder="e.g. library" onChange={(e) => update(i, { scope_state_key: e.target.value.trim() })} />
                   </Field>
                 </div>
-                <Field label="Budget (chars)" hint="Blank = the retriever's budget.">
-                  <NumberInput integer min={500} value={c.budget} placeholder="retriever's" onChange={(budget) => update(i, { budget })} />
+                <div className="grid-2">
+                  <Field label="Budget (chars)" hint="Blank = the retriever's budget.">
+                    <NumberInput integer min={500} value={c.budget} placeholder="retriever's" onChange={(budget) => update(i, { budget })} />
+                  </Field>
+                  <Field label="Keep until the user wrote this much more" hint="0.5 = half as much again. Blank = retrieve again every turn.">
+                    <NumberInput min={0} value={c.refresh_growth ?? null} placeholder="every turn" onChange={(refresh_growth) => update(i, { refresh_growth })} />
+                  </Field>
+                </div>
+                <Field label="Prepare in the background" hint="For slow sources (a whole-library brief): built between turns while the gate is closed, and refreshed in the background afterwards, so no turn waits for it.">
+                  <label className="check">
+                    <input type="checkbox" checked={!!c.prepare} onChange={(e) => update(i, { prepare: e.target.checked })} />
+                    Build it ahead of time
+                  </label>
+                </Field>
+                <Field
+                  label="Gate"
+                  hint="A yes/no question about the conversation, answered by the retriever's model before each turn. Nothing is retrieved until it says yes; after that it stays open."
+                >
+                  <PromptArea value={c.gate ?? ''} onChange={(gate) => update(i, { gate })} rows={2} placeholder="(optional) e.g. Has the person said what they most want help with?" />
                 </Field>
               </div>
             )}

@@ -31,6 +31,7 @@ import { SystemEditor } from './pages/systems/SystemEditor';
 import { SystemsList } from './pages/systems/SystemsList';
 import { SetupWizard } from './pages/wizard/SetupWizard';
 import { TransferPage } from './pages/transfer/TransferPage';
+import { BASE } from './lib/base';
 
 const routes: RouteObject[] = [
   {
@@ -82,7 +83,8 @@ const routes: RouteObject[] = [
 
 /** One router per signed-in session: it starts at the address bar's URL (after signing in: where the user was). */
 function AppRouter() {
-  const [router] = useState(() => createBrowserRouter(routes));
+  // Behind a reverse proxy that serves the app under a path, the routes live under it.
+  const [router] = useState(() => createBrowserRouter(routes, BASE ? { basename: BASE } : undefined));
   return <RouterProvider router={router} />;
 }
 

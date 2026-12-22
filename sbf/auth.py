@@ -303,6 +303,9 @@ ADMIN_ROUTES = {("PUT", "/api/settings")}
 EDITOR_PREFIXES = ("/api/links",)
 # The standalone chat page's API: open to anyone with a link (sbf.api_links checks it).
 PUBLIC_PREFIX = "/api/public/"
+# FastAPI's own pages describing the whole API: for people with an account
+# (sbf.app checks; they are not routes the guard sees).
+API_DOCS = ("/docs", "/redoc", "/openapi.json", "/docs/oauth2-redirect")
 
 
 def required_role(method: str, path: str) -> str:
@@ -328,12 +331,32 @@ def session_token(request: Request) -> str | None:
     return request.cookies.get(cookie_name(request))
 
 
+_LOOPBACK = ("127.0.0.1", "::1", "localhost")
+_PREFIX = re.compile(r"(/[A-Za-z0-9_~-][A-Za-z0-9._~-]*)+")
+
+
 def client_ip(request: Request) -> str:
-    return request.client.host if request.client else ""
+    """Who is asking. When the peer is this machine (a reverse proxy or a
+    tunnel in front of the app), it is the address that proxy reports in
+    ``X-Forwarded-For``, so a proxied visitor is not taken for someone at the
+    server itself. From any other peer the header is ignored."""
+    peer = request.client.host if request.client else ""
+    if peer in _LOOPBACK:
+        forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[-1].strip()
+        if forwarded:
+            return forwarded
+    return peer
 
 
 def is_loopback(request: Request) -> bool:
-    return client_ip(request) in ("127.0.0.1", "::1", "localhost")
+    return client_ip(request) in _LOOPBACK
+
+
+def forwarded_prefix(request: Request) -> str:
+    """The path a reverse proxy serves the app under (``X-Forwarded-Prefix:
+    /r2mr``); '' at the root. Only plain path segments are accepted."""
+    prefix = (request.headers.get("x-forwarded-prefix") or "").strip().rstrip("/")
+    return prefix if _PREFIX.fullmatch(prefix) else ""
 
 
 def _same_origin(request: Request) -> bool:

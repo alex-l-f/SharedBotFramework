@@ -14,7 +14,7 @@ from typing import Any, Literal
 
 import yaml
 from dotenv import load_dotenv
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from .schemas import ModelSpec
 
@@ -67,6 +67,48 @@ class StaticMount(BaseModel):
     directory: str
 
 
+class SimulationHours(BaseModel):
+    """When simulations may run (see ``sbf.sim.hours``).
+
+    Off: any time. On: only between ``start`` and ``end`` on the clock of
+    ``timezone`` (an IANA name such as ``America/Edmonton``; empty: the
+    server's own); ``start`` after ``end`` is a window over midnight. A run
+    submitted outside it waits. ``override``: the least role that may start
+    a run at once anyway.
+    """
+    enabled: bool = False
+    start: str = "21:00"
+    end: str = "06:00"
+    timezone: str = ""
+    override: Literal["editor", "admin"] = "admin"
+
+    @field_validator("start", "end", mode="before")
+    @classmethod
+    def _clock(cls, value) -> str:
+        import re
+        if isinstance(value, int) and not isinstance(value, bool) and 0 <= value < 1440:
+            # YAML reads an unquoted 21:00 as the number 1260 (minutes).
+            value = f"{value // 60:02d}:{value % 60:02d}"
+        value = str(value or "").strip()
+        m = re.fullmatch(r"(\d{1,2}):(\d{2})", value)
+        if not m or int(m[1]) > 23 or int(m[2]) > 59:
+            raise ValueError("Times are written HH:MM on a 24-hour clock, e.g. 21:00")
+        return f"{int(m[1]):02d}:{m[2]}"
+
+    @field_validator("timezone")
+    @classmethod
+    def _zone(cls, value: str) -> str:
+        value = (value or "").strip()
+        if value:
+            from zoneinfo import ZoneInfo
+            try:
+                ZoneInfo(value)
+            except Exception:
+                raise ValueError(f"Unknown time zone {value!r} (use a name like America/Edmonton, "
+                                 "or leave empty for the server's own)") from None
+        return value
+
+
 class Settings(BaseModel):
     default_model: str = "default"
     models: dict[str, ModelSpec] = Field(default_factory=lambda: {
@@ -84,6 +126,8 @@ class Settings(BaseModel):
     # Where the open_course_page tool looks for SCORM packages (a relative
     # path is inside the data folder, e.g. "scorm" for <data>/scorm).
     scorm_root: str = ""
+    # When simulation runs may use the models (off: any time).
+    simulation_hours: SimulationHours = Field(default_factory=SimulationHours)
 
 
 SETTINGS_FILE = WORKSPACE / "settings.yaml"

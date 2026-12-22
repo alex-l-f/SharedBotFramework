@@ -87,6 +87,8 @@ export interface NodeDef {
   inject_memory: boolean;
   /** Retrieved material added to the instruction before the node runs. */
   context?: ContextDef[];
+  /** Check long replies against the context material before delivery. */
+  review?: ReviewDef | null;
   position: { x: number; y: number };
 }
 
@@ -100,6 +102,21 @@ export interface ContextDef {
   condition: string;
   scope_state_key: string;
   budget?: number | null;
+  /** A yes/no check of the conversation; nothing is retrieved until it says yes. */
+  gate?: string;
+  /** Keep the material until the user has written this much more (0.5 = half again). */
+  refresh_growth?: number | null;
+  /** Build it in the background between turns, so the user never waits for it. */
+  prepare?: boolean;
+}
+
+/** A check of long replies against the node's context material before delivery. */
+export interface ReviewDef {
+  prompt: string;
+  context: string;
+  min_chars: number;
+  model?: ModelSpec | null;
+  max_output_tokens: number;
 }
 
 export type LinkType = 'delegate' | 'handoff' | 'observe';
@@ -131,6 +148,8 @@ export interface MemoryConfig {
 export interface UIConfig {
   title: string;
   welcome: string;
+  /** One line shown above the chat at all times. */
+  banner?: string;
   starters: string[];
   require_profile: boolean;
   show_viewer: boolean;
@@ -270,6 +289,8 @@ export interface GuardDef {
   check: 'input' | 'output';
   /** output: the reply alone, or the user's message + the reply. */
   scope: 'message' | 'exchange';
+  /** input: earlier messages the classifier reads before the user's message (0 = the message alone). */
+  context_messages: number;
   /** Empty = block (input) / regenerate (output). */
   rules: GuardRule[];
   max_retries: number;
@@ -425,6 +446,8 @@ export interface Settings {
   processing_llm_calls: number;
   static_mounts: StaticMount[];
   scorm_root: string;
+  /** When simulations may run (absent from older servers). */
+  simulation_hours?: SimulationHoursSettings;
   /** Hash of settings.yaml (send it back as If-Match). */
   version?: string | null;
 }
@@ -738,6 +761,8 @@ export interface RetrieverDef {
   template: string;
   json_fields: string[];
   brief_prompt: string;
+  /** brief: characters of documents one model call reads. */
+  brief_batch_chars?: number;
   model: ModelSpec;
   embedder: string;
   notes: string;
@@ -1120,9 +1145,40 @@ export interface SimRunConfig {
   simulator_model: ModelSpec | null;
   judge_model: ModelSpec | null;
   notes: string;
+  /** Run outside the simulation hours (only for those the settings let override them). */
+  start_now?: boolean;
 }
 
-export type SimRunStatus = 'queued' | 'running' | 'completed' | 'cancelled' | 'failed';
+/** `waiting`: held back by the simulation hours of the settings. */
+export type SimRunStatus = 'queued' | 'waiting' | 'running' | 'completed' | 'cancelled' | 'failed';
+
+/** Settings: when simulations may run (off: any time). */
+export interface SimulationHoursSettings {
+  enabled: boolean;
+  /** "HH:MM"; start after end is a window over midnight. */
+  start: string;
+  end: string;
+  /** IANA name; empty: the server's own time zone. */
+  timezone: string;
+  /** The least role that may start a run outside the hours. */
+  override: 'editor' | 'admin';
+}
+
+/** GET /api/simulations/hours */
+export interface SimHours {
+  /** A window is set (false: simulations run at any time). */
+  enabled: boolean;
+  start: string;
+  end: string;
+  timezone: string;
+  override: 'editor' | 'admin';
+  open: boolean;
+  now: string;
+  opens_at: string | null;
+  closes_at: string | null;
+  /** This user may start runs outside the hours. */
+  can_override: boolean;
+}
 export type SimConvStatus = 'queued' | 'running' | 'judging' | 'completed' | 'failed' | 'cancelled';
 export type SimEndedBy = 'persona' | 'max_turns' | 'empty_message' | 'cancelled';
 
@@ -1141,6 +1197,8 @@ interface SimRunBase {
   counts: Record<string, number>;
   /** The run task is going. */
   active: boolean;
+  /** Its conversations, or a judging, wait for the simulation hours. */
+  waiting?: boolean;
   /** Username of whoever started it. */
   created_by?: string | null;
 }
@@ -1516,6 +1574,8 @@ export interface ChatLinkSettings {
   save_transcripts: boolean;
   /** A memory profile per visitor (a cookie in their browser). */
   remember_visitors: boolean;
+  /** Every visit starts a new conversation; earlier ones are never reopened or listed. */
+  fresh_visits?: boolean;
   /** Blank: the system's UI title, else its name. */
   title: string;
   /** null: the system's ui.welcome. */
@@ -1549,7 +1609,9 @@ export interface ChatLinkStats {
 export interface ChatLink {
   id: string;
   token: string;
-  /** "/c/<token>" */
+  /** A short address beside the secret one ("/c/<short_name>"), if set. */
+  short_name: string | null;
+  /** "/c/<short_name>" when a short name is set, otherwise "/c/<token>" */
   path: string;
   label: string;
   system_id: string;
@@ -1572,6 +1634,8 @@ export interface ChatLinkBody {
   settings?: ChatLinkSettings;
   /** PUT: null keeps it, "" removes it, a string sets it. */
   access_code?: string | null;
+  /** PUT: null keeps it, "" removes it, a string sets it (3–40 letters, digits or hyphens). */
+  short_name?: string | null;
 }
 
 /** GET /api/links/:id/conversations (unsaved ones are counts only). */
@@ -1602,6 +1666,8 @@ export interface PublicInfo {
   welcome: string;
   starters: string[];
   show_viewer: boolean;
+  /** One line shown above the chat at all times. */
+  banner?: string;
   notice: string;
   require_consent: boolean;
   /** Transcripts are saved. */

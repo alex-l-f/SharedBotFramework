@@ -786,6 +786,9 @@ function PresentationPanel({
           hint="How to organize the brief; appended to the default prompt. When the material does not fit one call, the brief is written map-reduce: notes per batch, then one brief (more LLM calls)."
         >
           <PromptArea value={draft.brief_prompt} onChange={(t) => set('brief_prompt', t)} rows={5} placeholder="(optional) e.g. Group by technique; include when to use each and the steps." />
+          <Field label="Characters per call" hint="Documents one model call reads. Raise it to brief a whole deck of short documents in a single call.">
+            <NumberInput integer min={2000} value={draft.brief_batch_chars ?? 60000} onChange={(n) => set('brief_batch_chars', n ?? 60000)} />
+          </Field>
         </FieldGroup>
       )}
     </section>

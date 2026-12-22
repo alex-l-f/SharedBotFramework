@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { Badge, Collapsible, NumberInput } from '../../components/ui';
 import { clipText, fmtCost, fmtMs } from '../../lib/util';
 import type { ConversationTurn, RunMeta, RunRequest, RunResult } from '../../types';
+import { withBase } from '../../lib/base';
 
 export interface RunInputsValue {
   query: string;
@@ -260,7 +261,7 @@ export function PassagesTable({ result, overlap }: { result: RunResult; overlap?
                 <td className="num muted">{i + 1}</td>
                 <td>
                   {p.url ? (
-                    <a href={p.url} target="_blank" rel="noreferrer">
+                    <a href={withBase(p.url)} target="_blank" rel="noreferrer">
                       {p.title || '(untitled)'}
                     </a>
                   ) : (

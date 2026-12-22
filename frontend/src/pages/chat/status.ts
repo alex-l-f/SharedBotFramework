@@ -6,7 +6,7 @@ const TOOL_STATUS: Record<string, string> = {
   memory_search: 'Checking past sessions…',
   provide_file: 'Preparing a file…',
   open_course_page: 'Opening a course page…',
-  switch_mode: 'Switching topic…',
+  switch_mode: 'Getting the right material…',
   send_message: 'Writing a reply…',
   finish_turn: 'Wrapping up…',
   record_memories: 'Saving notes…',

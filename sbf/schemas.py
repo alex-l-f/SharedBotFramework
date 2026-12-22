@@ -117,6 +117,33 @@ class ContextDef(_Model):
     scope_state_key: str = Field(
         "", description="Search only the dataset named in this session state key (e.g. library)")
     budget: int | None = Field(None, description="Characters of material (default: the retriever's)")
+    gate: str = Field(
+        "", description="A yes/no question about the conversation, answered by the retriever's "
+        "model before each turn; nothing is retrieved until the answer is yes, and it stays open "
+        "for the rest of the conversation (e.g. 'Has the person said what they want help with?'). "
+        "{conversation} in it is replaced by the transcript; without it the transcript is put first")
+    refresh_growth: float | None = Field(
+        None, ge=0, description="Keep the material from an earlier turn until the user has "
+        "written this much more (0.5 = half as much again); empty = retrieve again every turn")
+    prepare: bool = Field(
+        False, description="Build the material in the background between turns instead of making the "
+        "user wait for it: while the gate is closed (from the user's second message on) so it is ready "
+        "when the gate opens, and afterwards whenever it is due for a refresh (the turn uses what it "
+        "has; the newer material is for the next one). For slow sources such as a whole-library brief")
+
+
+class ReviewDef(_Model):
+    """A check of a long reply before it is delivered: a second model call
+    compares the draft with the material the node was given and returns the
+    reply to send (rag_lab's final check pass)."""
+    prompt: str = Field(
+        "", description="Instructions for the check, with {conversation}, {material} and {draft}; "
+        "empty = the default (add what the material offers for this person and the draft left out)")
+    context: str = Field("", description="Context source whose material is checked against "
+                                         "(empty = every context source of the node)")
+    min_chars: int = Field(600, ge=0, description="Shorter drafts are sent as they are")
+    model: ModelSpec | None = Field(None, description="Model for the check (default: the node's)")
+    max_output_tokens: int = Field(6000, ge=200)
 
 
 class NodeDef(_Model):
@@ -137,6 +164,8 @@ class NodeDef(_Model):
     inject_memory: bool = Field(False, description="Append the profile's memory snapshot to the instruction")
     context: list[ContextDef] = Field(default_factory=list,
                                       description="Retrieved material added to the instruction")
+    review: ReviewDef | None = Field(None, description="Check long replies against the node's "
+                                                         "context material before delivery")
     position: dict[str, float] = Field(default_factory=lambda: {"x": 0.0, "y": 0.0})
 
 
@@ -188,6 +217,8 @@ class MemoryConfig(_Model):
 class UIConfig(_Model):
     title: str = ""
     welcome: str = Field("", description="Markdown shown before the first message")
+    banner: str = Field("", description="One line shown above the chat at all times, e.g. what the "
+                                        "assistant is not and where to get urgent help")
     starters: list[str] = Field(default_factory=list, description="Suggested first messages")
     require_profile: bool = False
     show_viewer: bool = True
@@ -288,6 +319,10 @@ class GuardDef(_Model):
     check: Literal["input", "output"] = "input"
     scope: Literal["message", "exchange"] = Field(
         "message", description="output: the reply alone, or the user's message + the reply")
+    context_messages: int = Field(
+        0, ge=0, le=20, description="input: how many earlier messages of the conversation the classifier reads "
+        "before the user's message (0 = the message alone). A judge that reads a short answer on its own can "
+        "mistake it; classifiers trained on single messages should stay at 0")
     rules: list[GuardRule] = Field(default_factory=list, description="Empty = block (input) / regenerate (output)")
     max_retries: int = Field(2, ge=0, le=5)
     enabled: bool = True
@@ -497,6 +532,9 @@ class RetrieverDef(_Model):
     template: str = Field("", description="template: Jinja over passages/items/request")
     json_fields: list[str] = Field(default_factory=list, description="json: item fields to include (empty = all)")
     brief_prompt: str = Field("", description="brief: how to organize the brief (appended to the default prompt)")
+    brief_batch_chars: int = Field(
+        60000, ge=2000, description="brief: characters of documents one model call reads. Documents "
+        "that fit one call are briefed in that call; more are read in batches whose notes are merged")
     model: ModelSpec = Field(default_factory=ModelSpec, description="Model for LLM steps")
     embedder: str = Field("", description="Embedder name from settings (empty = default)")
     notes: str = ""
@@ -616,3 +654,5 @@ class SimRunConfig(_Model):
     simulator_model: ModelSpec | None = Field(None, description="Overrides the personas' models")
     judge_model: ModelSpec | None = Field(None, description="Overrides the rubric's model")
     notes: str = ""
+    start_now: bool = Field(False, description="Run outside the simulation hours of the settings "
+                            "(only for those the settings let override them)")

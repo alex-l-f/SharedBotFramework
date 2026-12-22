@@ -8,8 +8,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Markdown } from '../components/Markdown';
 import type { PublicConversation, PublicInfo, PublicViewerOutput } from '../types';
-import { Composer, CourseViewer, Dialog, fmtWhen, Menu, MessageView, Screen, Spinner, Typing, useMediaQuery, type MenuItem } from './parts';
-import { messageOf, publicApi, statusOf, tokenFromPath, type PublicApi } from './publicApi';
+import { Avatar, Composer, CourseViewer, Dialog, fmtWhen, Icon, initialsOf, Menu, MessageView, Screen, Spinner, Typing, useMediaQuery, type CoursePage, type MenuItem } from './parts';
+import { baseFromPath, messageOf, publicApi, statusOf, tokenFromPath, type PublicApi } from './publicApi';
 import { useConversation } from './useConversation';
 
 type Phase =
@@ -52,14 +52,15 @@ function savingLine(info: PublicInfo): string {
 
 export function PublicChat() {
   const token = useMemo(() => tokenFromPath(window.location.pathname), []);
-  const api = useMemo(() => publicApi(token), [token]);
+  const api = useMemo(() => publicApi(token, baseFromPath(window.location.pathname)), [token]);
   const [info, setInfo] = useState<PublicInfo | null>(null);
   const [phase, setPhase] = useState<Phase>({ kind: 'loading' });
   const [history, setHistory] = useState<PublicConversation[]>([]);
   const [consent, setConsent] = useState(false);
   const [flash, setFlash] = useState<Flash | null>(null);
   const [dialog, setDialog] = useState<'end' | 'earlier' | 'about' | null>(null);
-  const [viewer, setViewer] = useState<{ url: string; title: string } | null>(null);
+  const [viewer, setViewer] = useState<CoursePage | null>(null);
+  const [bannerOff, setBannerOff] = useState(() => window.sessionStorage.getItem('pc-banner-off') === '1');
   const wide = useMediaQuery('(min-width: 900px)');
   const wideRef = useRef(wide);
   wideRef.current = wide;
@@ -185,6 +186,16 @@ export function PublicChat() {
   const left = info.max_turns - c.turns;
   const earlier = history.filter((h) => h.id !== c.conv?.id);
   const openCourse = info.show_viewer ? (o: PublicViewerOutput) => setViewer({ url: o.url, title: o.title }) : undefined;
+  const initials = initialsOf(info.title);
+  // Course pages shared so far, newest last: the header button brings the latest back.
+  const pages: CoursePage[] = [];
+  for (const item of c.items) {
+    if (item.kind !== 'output' || item.output.type !== 'viewer') continue;
+    const o = item.output;
+    const at = pages.findIndex((p) => p.url === o.url);
+    if (at >= 0) pages.splice(at, 1);
+    pages.push({ url: o.url, title: o.title });
+  }
 
   const submit = (text: string, retry?: string) => {
     if (!canSend) return;
@@ -246,9 +257,44 @@ export function PublicChat() {
 
   return (
     <div className="pc-app">
+      {info.banner && !bannerOff && (
+        <div className="pc-banner" role="note">
+          <span>{info.banner}</span>
+          <button
+            type="button"
+            className="pc-banner-close"
+            aria-label="Hide this notice"
+            onClick={() => {
+              window.sessionStorage.setItem('pc-banner-off', '1');
+              setBannerOff(true);
+            }}
+          >
+            <Icon name="close" size={16} />
+          </button>
+        </div>
+      )}
       <header className="pc-header">
-        <h1 className="pc-title">{info.title}</h1>
-        <Menu items={menu} />
+        <div className="pc-header-side">
+          {info.show_viewer && pages.length > 0 && (
+            <button
+              type="button"
+              className={`pc-head-btn${viewer ? ' on' : ''}`}
+              aria-pressed={!!viewer}
+              title={viewer ? 'Hide the course page' : 'Show the course page'}
+              onClick={() => setViewer(viewer ? null : pages[pages.length - 1])}
+            >
+              <Icon name="course" size={18} />
+              <span className="pc-head-btn-label">Course page</span>
+            </button>
+          )}
+        </div>
+        <div className="pc-brand">
+          <Avatar initials={initials} size="lg" />
+          <h1 className="pc-title">{info.title}</h1>
+        </div>
+        <div className="pc-header-side end">
+          <Menu items={menu} />
+        </div>
       </header>
       <div className="pc-body">
         <main className="pc-main">
@@ -269,7 +315,10 @@ export function PublicChat() {
               {c.loading && <Spinner label="Loading your conversation…" />}
               {!started && !c.loading && (
                 <section className="pc-welcome" aria-labelledby="pc-welcome-title">
-                  <h2 id="pc-welcome-title">{info.title}</h2>
+                  <div className="pc-welcome-head">
+                    <Avatar initials={initials} size="lg" />
+                    <h2 id="pc-welcome-title">{info.title}</h2>
+                  </div>
                   {info.welcome && <Markdown>{info.welcome}</Markdown>}
                   {(info.notice || info.require_consent) && (
                     <div className="pc-notice">
@@ -282,6 +331,7 @@ export function PublicChat() {
                       )}
                     </div>
                   )}
+                  {info.starters.length > 0 && <div className="pc-starters-label">Try asking</div>}
                   {info.starters.length > 0 && (
                     <div className="pc-starters" role="group" aria-label="Suggested messages">
                       {info.starters.map((s) => (
@@ -295,10 +345,10 @@ export function PublicChat() {
               )}
               <div className="pc-messages" role="log" aria-live="polite" aria-label="Conversation">
                 {c.items.map((item) => (
-                  <MessageView key={item.key} item={item} onOpenCourse={openCourse} onRetry={canSend ? submit : undefined} />
+                  <MessageView key={item.key} item={item} initials={initials} onOpenCourse={openCourse} onRetry={canSend ? submit : undefined} />
                 ))}
                 {/* Until turn_done: systems often send a quick first line, then keep working. */}
-                {c.turnActive && <Typing />}
+                {c.turnActive && <Typing initials={initials} replied={c.replied} />}
               </div>
               {(limitReached || c.ended) && (
                 <div className="pc-endcard">
@@ -330,7 +380,7 @@ export function PublicChat() {
             </p>
           </div>
         </main>
-        {viewer && <CourseViewer url={viewer.url} title={viewer.title} full={!wide} onClose={() => setViewer(null)} />}
+        {viewer && <CourseViewer page={viewer} pages={pages} full={!wide} onSelect={setViewer} onClose={() => setViewer(null)} />}
       </div>
 
       {dialog === 'end' && (

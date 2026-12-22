@@ -4,6 +4,7 @@ import { useId } from 'react';
 import { errorLines } from '../api';
 import { useKnownRetrieverIds, useRetrievers } from '../lib/refdata';
 import type { SchemaWidget, SchemaWidgetProps } from './SchemaForm';
+import { withBase } from '../lib/base';
 
 /** A select of saved retrievers; falls back to a text input when the list cannot load. */
 export function RetrieverSelect({
@@ -53,7 +54,7 @@ export function RetrieverSelect({
         {value && retrievers.data && !list.some((r) => r.id === value) && <option value={value}>{value} (missing)</option>}
       </select>
       {value && (
-        <a href={`/data/retrievers/${encodeURIComponent(value)}`} target="_blank" rel="noreferrer" className="small nowrap" title="Open the retriever in a new tab">
+        <a href={withBase(`/data/retrievers/${encodeURIComponent(value)}`)} target="_blank" rel="noreferrer" className="small nowrap" title="Open the retriever in a new tab">
           open ↗
         </a>
       )}

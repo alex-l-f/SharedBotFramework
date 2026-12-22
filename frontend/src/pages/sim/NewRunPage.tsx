@@ -9,7 +9,7 @@ import { useLoad, useLocalStorage, type Loaded } from '../../lib/hooks';
 import { useSettings } from '../../lib/refdata';
 import { isEmptyModel, newSimConfig, pluralize, simConfigPayload, stableStringify } from '../../lib/util';
 import type { ProfileMode, ScenarioDef, SimPlan, SimRunConfig } from '../../types';
-import { SimTabs } from './simUi';
+import { clockOf, SimHoursNote, SimTabs, useSimHours } from './simUi';
 
 const DRAFT_KEY = 'sbf.sim.newRun';
 
@@ -32,7 +32,10 @@ export function NewRunPage() {
   const canStart = useAuth().can('editor');
   const [stored, setStored] = useLocalStorage<SimRunConfig>(DRAFT_KEY, newSimConfig());
   const prefill = (location.state as { config?: Partial<SimRunConfig> } | null)?.config;
-  const [config, setConfigState] = useState<SimRunConfig>(() => ({ ...newSimConfig(), ...(prefill ?? stored) }));
+  // (Starting outside the simulation hours is chosen per run, never carried over from a draft or an earlier run.)
+  const [config, setConfigState] = useState<SimRunConfig>(() => ({ ...newSimConfig(), ...(prefill ?? stored), start_now: false }));
+  const hours = useSimHours();
+  const closed = !!hours?.enabled && !hours.open;
   const setConfig = (c: SimRunConfig) => {
     setConfigState(c);
     setStored(c);
@@ -48,7 +51,9 @@ export function NewRunPage() {
   }, []);
 
   const payload = useMemo(() => simConfigPayload(config), [config]);
-  const plan = usePlan(payload);
+  // What is sent to start it: the plan does not depend on when it runs.
+  const startNow = closed && !!hours?.can_override && !!config.start_now;
+  const plan = usePlan(useMemo(() => ({ ...payload, start_now: false }), [payload]));
   const [starting, setStarting] = useState(false);
   const [startError, setStartError] = useState<unknown>(null);
 
@@ -57,7 +62,7 @@ export function NewRunPage() {
     setStarting(true);
     setStartError(null);
     try {
-      const run = await api.simulations.start(payload);
+      const run = await api.simulations.start({ ...payload, start_now: startNow });
       setStored(newSimConfig());
       navigate(`/simulations/runs/${run.id}`);
     } catch (e) {
@@ -93,6 +98,8 @@ export function NewRunPage() {
                 <>
                   <Spinner /> Starting…
                 </>
+              ) : closed && !startNow ? (
+                `Queue for ${clockOf(hours?.opens_at)}`
               ) : (
                 'Start run'
               )}
@@ -103,6 +110,13 @@ export function NewRunPage() {
         </div>
       </div>
       <SimTabs />
+      <SimHoursNote hours={hours} />
+      {closed && hours?.can_override && canStart && (
+        <label className="check" style={{ margin: '0 0 12px' }}>
+          <input type="checkbox" checked={!!config.start_now} onChange={(e) => set('start_now', e.target.checked)} /> Start this run now,
+          outside the simulation hours (it will share the models with people using the chats)
+        </label>
+      )}
       {startError != null && <ErrorBox error={startError} title="Not started" />}
 
       <div className="editor-columns" style={{ marginTop: 0 }}>

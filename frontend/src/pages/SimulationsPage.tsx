@@ -6,7 +6,7 @@ import { useAuth } from '../lib/auth';
 import { useLoad } from '../lib/hooks';
 import { fmtDateTime, fmtDuration, fmtTime } from '../lib/util';
 import type { SimRunSummary } from '../types';
-import { fmtScore, isActiveRun, ProgressBar, progressText, SIM_HELP, SimStatusBadge, SimTabs } from './sim/simUi';
+import { fmtScore, isActiveRun, ProgressBar, progressText, SIM_HELP, SimHoursNote, SimStatusBadge, SimTabs, useSimHours } from './sim/simUi';
 
 const POLL_MS = 3000;
 
@@ -17,6 +17,7 @@ export function SimulationsPage() {
   const [error, setError] = useState<unknown>(null);
   const navigate = useNavigate();
   const canEdit = useAuth().can('editor');
+  const hours = useSimHours();
 
   // Poll while any run is queued / running.
   const live = (runs.data ?? []).some(isActiveRun);
@@ -65,6 +66,7 @@ export function SimulationsPage() {
         }
       />
       <SimTabs />
+      <SimHoursNote hours={hours} />
       {error != null && <ErrorBox error={error} title="Not deleted" />}
       {runs.loading && !runs.data && <Loading />}
       {runs.error != null && <ErrorBox error={runs.error} onRetry={runs.reload} title="Could not list runs" />}
@@ -101,7 +103,8 @@ export function SimulationsPage() {
                       {r.error && <div className="small text-danger clamp-2" title={r.error}>{r.error}</div>}
                     </td>
                     <td>
-                      <SimStatusBadge status={r.status} />
+                      <SimStatusBadge status={r.status} title={r.status === 'waiting' ? 'Waiting for the simulation hours' : undefined} />
+                      {r.waiting && r.status !== 'waiting' && <div className="small muted">judging waits for the hours</div>}
                     </td>
                     <td style={{ minWidth: 140 }}>
                       <ProgressBar counts={r.counts} />

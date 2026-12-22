@@ -127,6 +127,20 @@ export function GuardInspector({
             </div>
           </Field>
         )}
+        {guard.check === 'input' && (
+          <Field
+            label="Earlier messages it reads"
+            hint="0 = the user's message alone. An LLM judge reads short answers better with the last few messages; classifiers trained on single messages should stay at 0."
+          >
+            <input
+              type="number"
+              min={0}
+              max={20}
+              value={guard.context_messages ?? 0}
+              onChange={(e) => set({ context_messages: Math.max(0, Math.min(20, Number(e.target.value) || 0)) })}
+            />
+          </Field>
+        )}
         <Field label="Enabled">
           <label className="check">
             <input type="checkbox" checked={guard.enabled} onChange={(e) => set({ enabled: e.target.checked })} />

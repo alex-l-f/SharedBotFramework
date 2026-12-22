@@ -9,9 +9,11 @@ import { useLoad, useSaveShortcut, useUnsavedGuard } from '../../lib/hooks';
 import { fmtDateTime, isEqual } from '../../lib/util';
 import type { ChatLink, ChatLinkConversation, ChatLinkSettings } from '../../types';
 import { CopyButton, DEFAULT_LINK_SETTINGS, LinkStatusBadge, linkUrl } from './linkParts';
+import { withBase } from '../../lib/base';
 
 interface Draft {
   label: string;
+  short_name: string;
   system_id: string;
   active: boolean;
   settings: ChatLinkSettings;
@@ -19,6 +21,7 @@ interface Draft {
 
 const toDraft = (l: ChatLink): Draft => ({
   label: l.label,
+  short_name: l.short_name ?? '',
   system_id: l.system_id,
   active: l.active,
   settings: { ...DEFAULT_LINK_SETTINGS, ...l.settings },
@@ -59,6 +62,9 @@ function problemsOf(d: Draft, codeMode: 'keep' | 'set' | 'remove', codeText: str
   const s = d.settings;
   const out: string[] = [];
   if (!d.system_id) out.push('Choose the system visitors chat with.');
+  const short = d.short_name.trim().toLowerCase();
+  if (short && !/^[a-z0-9][a-z0-9-]{1,38}[a-z0-9]$/.test(short))
+    out.push('The short address needs 3 to 40 letters, digits or hyphens, starting and ending with a letter or digit.');
   if (codeMode === 'set' && codeText.trim().length < 8) out.push('The access code needs at least 8 characters.');
   if (codeMode === 'set' && codeText.trim().length > 200) out.push('The access code can have at most 200 characters.');
   if (s.max_turns < 1 || s.max_turns > 500) out.push('Messages per conversation: 1 to 500.');
@@ -95,7 +101,7 @@ export function LinkEditor() {
   const presetSystem = params.get('system') ?? '';
   useEffect(() => {
     let next: Draft | null = null;
-    if (isNew) next = { label: '', system_id: presetSystem, active: true, settings: { ...DEFAULT_LINK_SETTINGS } };
+    if (isNew) next = { label: '', short_name: '', system_id: presetSystem, active: true, settings: { ...DEFAULT_LINK_SETTINGS } };
     else if (loaded.data) next = toDraft(loaded.data);
     if (!next) return;
     setSaved(isNew ? null : loaded.data ?? null);
@@ -124,14 +130,15 @@ export function LinkEditor() {
     setBusy(true);
     setError(null);
     const body = { label: draft.label.trim(), system_id: draft.system_id, active: draft.active, settings: draft.settings };
+    const short_name = draft.short_name.trim().toLowerCase();
     try {
       if (isNew) {
-        const created = await api.links.create({ ...body, access_code: codeMode === 'set' ? codeText.trim() : undefined });
+        const created = await api.links.create({ ...body, short_name: short_name || undefined, access_code: codeMode === 'set' ? codeText.trim() : undefined });
         allowNext();
         navigate(`/links/${created.id}`, { replace: true, state: { flash: 'Link created' } });
       } else {
         const access_code = codeMode === 'keep' ? null : codeMode === 'remove' ? '' : codeText.trim();
-        const updated = await api.links.update(linkId, { ...body, access_code });
+        const updated = await api.links.update(linkId, { ...body, short_name, access_code });
         const next = toDraft(updated);
         setSaved(updated);
         setBase(next);
@@ -385,6 +392,17 @@ export function LinkEditor() {
               </div>
             </FieldGroup>
             <FieldGroup label="Returning visitors">
+              <label className={`choice${s.fresh_visits ? ' active' : ''}`}>
+                <input type="checkbox" checked={!!s.fresh_visits} onChange={(e) => setS('fresh_visits', e.target.checked)} />
+                <span>
+                  <strong>Start fresh on every visit</strong>
+                  <span className="muted small">
+                    {' '}
+                    — Opening or reloading the page always starts a new conversation, and earlier ones are never shown again. For a
+                    link that many people use, perhaps on the same device.
+                  </span>
+                </span>
+              </label>
               <label className={`choice${s.remember_visitors ? ' active' : ''}`}>
                 <input type="checkbox" checked={s.remember_visitors} onChange={(e) => setS('remember_visitors', e.target.checked)} />
                 <span>
@@ -499,6 +517,29 @@ export function LinkEditor() {
                 </span>
               </span>
             </label>
+            <FieldGroup
+              label="Short address"
+              hint={
+                <>
+                  Optional: a name that is easy to pass on, for example <code>coach</code>. The long secret address keeps working beside
+                  it. A short name can be guessed, so set an access code unless the chat is meant for anyone.
+                </>
+              }
+            >
+              <div className="row">
+                <span className="mono muted small">{window.location.origin}{withBase('/c/')}</span>
+                <input
+                  className="mono"
+                  value={draft.short_name}
+                  autoComplete="off"
+                  spellCheck={false}
+                  maxLength={40}
+                  placeholder="(none)"
+                  aria-label="Short address"
+                  onChange={(e) => set('short_name', e.target.value)}
+                />
+              </div>
+            </FieldGroup>
             <FieldGroup label="Access code">
               {codeMode === 'keep' && (
                 <div className="row wrap">

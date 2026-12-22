@@ -10,7 +10,7 @@ import { fmtDateTime, fmtDuration, fmtSeconds, fmtTime, isEmptyModel, pluralize 
 import type { ModelSpec, SimConversationRow, SimRunDetail } from '../../types';
 import { ConversationDetail } from './ConversationDetail';
 import { RunSummary } from './RunSummary';
-import { ChecksChips, ENDED_BY_HELP, fmtPct, fmtScore, heatStyle, isActiveRun, ProgressBar, progressText, SimStatusBadge, SimTabs, STATUS_TONE } from './simUi';
+import { ChecksChips, clockOf, ENDED_BY_HELP, fmtPct, fmtScore, heatStyle, hoursRange, isActiveRun, ProgressBar, progressText, SimStatusBadge, SimTabs, STATUS_TONE, useSimHours } from './simUi';
 
 const POLL_MS = 3000;
 
@@ -29,6 +29,7 @@ export function RunPage() {
   const [judgeOpen, setJudgeOpen] = useState(false);
   const [full, setFull] = useState(true);
   const canEdit = useAuth().can('editor');
+  const hours = useSimHours();
   const current = useRef(runId);
   current.current = runId;
   const rubricRef = useRef(rubric);
@@ -126,10 +127,18 @@ export function RunPage() {
       setRun(await api.simulations.cancel(run.id));
       showFlash('Cancelling…');
     });
+  const closed = !!hours?.enabled && !hours.open;
+  const startNow = () =>
+    act(async () => {
+      if (!window.confirm('Start now, outside the simulation hours? The run will share the models with people using the chats.')) return;
+      setRun(await api.simulations.startNow(run.id));
+      showFlash('Starting…');
+    });
   const retry = (ids?: number[]) =>
     act(async () => {
       const n = ids?.length ?? retryable;
-      if (!window.confirm(`Run ${pluralize(n, 'failed / cancelled conversation')} again in fresh chats? This makes real LLM calls.`)) return;
+      const when = closed ? ` They wait for the simulation hours (${clockOf(hours?.opens_at)}).` : '';
+      if (!window.confirm(`Run ${pluralize(n, 'failed / cancelled conversation')} again in fresh chats? This makes real LLM calls.${when}`)) return;
       const r = await api.simulations.retry(run.id, ids);
       showFlash(`Retrying ${r.retried}`);
       await refresh();
@@ -151,7 +160,7 @@ export function RunPage() {
           </div>
           <h1 className="row gap-sm wrap">
             {run.name || run.id} <SimStatusBadge status={run.status} />
-            {run.judging && <SimStatusBadge status="judging" title="Re-judging in the background" />}
+            {run.judging && <SimStatusBadge status="judging" title={run.waiting ? 'Judging waits for the simulation hours' : 'Re-judging in the background'} />}
           </h1>
           <div className="page-subtitle row gap-sm wrap">
             <code>{run.id}</code>
@@ -178,9 +187,14 @@ export function RunPage() {
         </div>
         <div className="page-actions" hidden={!canEdit}>
           {flash && <span className="flash">{flash}</span>}
-          {run.active && (
+          {run.waiting && hours?.can_override && (
+            <button className="btn btn-primary" onClick={() => void startNow()} title="Skip the wait for the simulation hours">
+              Start now
+            </button>
+          )}
+          {(run.active || (run.waiting && run.judging)) && (
             <button className="btn btn-danger-ghost" onClick={() => void cancel()}>
-              Cancel run
+              {run.active ? 'Cancel run' : 'Cancel judging'}
             </button>
           )}
           {!run.active && retryable > 0 && (
@@ -207,6 +221,21 @@ export function RunPage() {
       <SimTabs />
       {actionError != null && <ErrorBox error={actionError} title="Action failed" />}
       {pollError != null && <ErrorBox error={pollError} title="Could not refresh the run" onRetry={() => void refresh()} />}
+      {run.waiting && (
+        <div className="notice notice-warn">
+          <strong>{run.active ? 'Waiting for the simulation hours.' : 'The judging waits for the simulation hours.'}</strong>{' '}
+          {hours?.enabled ? (
+            <>
+              Simulations run from {hoursRange(hours)}
+              {hours.opens_at ? <>; this one continues at {clockOf(hours.opens_at)}</> : null}.{' '}
+              {hours.can_override ? 'You can start it now instead.' : `Only ${hours.override}s can start it sooner.`}
+            </>
+          ) : (
+            'It continues when they open.'
+          )}
+          {run.active && done > 0 && ' Conversations that were already going have finished.'}
+        </div>
+      )}
       {run.error && (
         <div className="notice notice-error">
           <strong>The run failed</strong>
@@ -277,10 +306,10 @@ export function RunPage() {
         <RejudgeModal
           run={run}
           onClose={() => setJudgeOpen(false)}
-          onStarted={(rubricId, n) => {
+          onStarted={(rubricId, n, waits) => {
             setJudgeOpen(false);
             setRubric(rubricId === run.config.rubric ? null : rubricId);
-            showFlash(`Judging ${pluralize(n, 'conversation')}…`);
+            showFlash(waits ? `Judging ${pluralize(n, 'conversation')} at ${clockOf(hours?.opens_at)}` : `Judging ${pluralize(n, 'conversation')}…`);
             void refresh();
           }}
         />
@@ -450,7 +479,7 @@ function ConversationDrawer({
 
 // ------------------------------------------------------------------ re-judge
 
-function RejudgeModal({ run, onClose, onStarted }: { run: SimRunDetail; onClose: () => void; onStarted: (rubric: string, n: number) => void }) {
+function RejudgeModal({ run, onClose, onStarted }: { run: SimRunDetail; onClose: () => void; onStarted: (rubric: string, n: number, waits: boolean) => void }) {
   const rubrics = useLoad(api.rubrics.list, []);
   const settings = useSettings();
   const [rubric, setRubric] = useState(run.config.rubric);
@@ -467,7 +496,7 @@ function RejudgeModal({ run, onClose, onStarted }: { run: SimRunDetail; onClose:
     setError(null);
     try {
       const r = await api.simulations.judge(run.id, { rubric: chosen, model: isEmptyModel(model) ? null : model });
-      onStarted(chosen, r.judging);
+      onStarted(chosen, r.judging, !!r.waiting);
     } catch (e) {
       setError(e);
       setBusy(false);

@@ -6,6 +6,7 @@ import { downloadJson, toDisplay } from '../../lib/util';
 import type { HistoryMessage, StoredTrace, TraceEvent } from '../../types';
 import { TraceRow } from './TraceView';
 import type { LiveTrace } from './useChat';
+import { withBase } from '../../lib/base';
 
 type AnyTrace = TraceEvent & { turn: number | null; key: string };
 
@@ -92,7 +93,7 @@ export function DebugPanel({
         {lastHash && (
           <span className="small">
             turn {lastTurn} snapshot{' '}
-            <a href={`/api/snapshots/${lastHash}`} target="_blank" rel="noreferrer" className="mono">
+            <a href={withBase(`/api/snapshots/${lastHash}`)} target="_blank" rel="noreferrer" className="mono">
               {lastHash}
             </a>
           </span>

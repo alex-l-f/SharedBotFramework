@@ -59,8 +59,6 @@ DEFAULT_MAPPING = {
 DEFAULT_CATALOG_LINE = "{{ item.title }} — {{ item.summary | replace('\\n', ' ') | truncate(220) }}"
 MAPPING_KEYS = tuple(DEFAULT_MAPPING)
 
-# Characters of documents per map call of a brief.
-BRIEF_BATCH_CHARS = 60000
 
 _env = SandboxedEnvironment(undefined=ChainableUndefined, autoescape=False)
 
@@ -88,21 +86,28 @@ Below is the library's catalog, one document per line as "id | description".
 
 Choose the documents that would help most, covering the whole situation rather than one part of it. Pick at most {n}, one per idea (skip near-duplicates), ordered from most to least important. Return JSON only: {{"ids": ["D.."]}}"""
 
-MAP_PROMPT = """Someone is being helped using a library of documents. Here is their situation:
+# The documents go first, in a system message, and the person's situation after
+# them: the documents are then a prompt prefix shared by every conversation, so
+# a server with prefix caching reads them once (rag_lab's "library first").
+LIBRARY_SYSTEM = "Here are documents from a library that an assistant uses to help people:\n\n{docs}"
+
+MAP_PROMPT = """Someone is being helped using that library. Here is their situation:
 
 {situation}
 
-Here are some documents from the library:
+Extract everything in the documents above that could help in this situation: facts, definitions, explanations, practices or steps (what, how, when), and resources worth sharing. Use the documents' own terms and cite each note's document title and id. Notes only, at most 450 words. If nothing here is relevant, answer exactly NONE."""
 
-{docs}
+BRIEF_PROMPT = """Someone is being helped using that library. Here is their situation:
 
-Extract everything in these documents that could help in this situation: facts, definitions, explanations, practices or steps (what, how, when), and resources worth sharing. Use the documents' own terms and cite each note's document title and id. Notes only, at most 450 words. If nothing here is relevant, answer exactly NONE."""
+{situation}
+
+Write one evidence brief from the documents above for the assistant helping them. It must stay under {words} words, so be selective and compact: include each distinct point that applies once, citing the document title and id it comes from, and leave out anything that doesn't fit the situation.{instructions}"""
 
 REDUCE_PROMPT = """Someone is being helped using a library of documents. Here is their situation:
 
 {situation}
 
-{source}
+Readers went through the library and took these notes:
 
 {material}
 
@@ -446,13 +451,18 @@ def render_json(passages: list[Passage], fields: list[str], budget: int) -> tupl
     return "[]", 0
 
 
-def _documents(passages: list[Passage]) -> list[str]:
-    """One block per item, its passages joined in order."""
+def _document_passages(passages: list[Passage]) -> list[list[Passage]]:
     docs: dict[str, list[Passage]] = {}
     for p in passages:
         docs.setdefault(p.item_key, []).append(p)
+    return list(docs.values())
+
+
+def _documents(passages: list[Passage]) -> list[str]:
+    """One block per item, its passages joined in order."""
     out = []
-    for key, ps in docs.items():
+    for ps in _document_passages(passages):
+        key = ps[0].item_key
         p = ps[0]
         kind = f"{p.source_type}, " if p.source_type else ""
         out.append(f"## {p.title} ({kind}id: {key})\n" + "\n\n".join(x.text.strip() for x in ps))
@@ -473,37 +483,67 @@ def _batches(docs: list[str], limit: int) -> list[str]:
     return out
 
 
+def _looped(text: str) -> bool:
+    """A long answer that is mostly the same lines over and over."""
+    lines = [line.strip() for line in text.splitlines() if len(line.strip()) > 20]
+    return len(lines) >= 12 and len(set(lines)) < 0.5 * len(lines)
+
+
+async def _helper_text(spec, messages: list[dict], max_tokens: int, ledger: Ledger,
+                       temperature: float = 0.0) -> str:
+    """A helper call (at temperature 0 unless the retriever's model sets
+    one), tried once more with sampling if it came back empty or stuck in a
+    loop: a greedy call can repeat itself until the output limit. An answer
+    that merely ran long is kept."""
+    out = await complete(spec, messages, max_tokens=max_tokens, temperature=temperature)
+    ledger.add(out)
+    if not out.text.strip() or (out.finish_reason == "length" and _looped(out.text)):
+        again = await complete(spec, messages, max_tokens=max_tokens, temperature=0.7)
+        ledger.add(again)
+        if again.text.strip():
+            out = again
+    return out.text.strip()
+
+
 async def render_brief(defn: RetrieverDef, passages: list[Passage], req: RetrievalRequest,
                        budget: int, ledger: Ledger, meta: dict) -> str:
-    if not passages:
+    docs = [d for d, p in zip(_documents(passages), _document_passages(passages))
+            if any(x.text.strip() for x in p)]
+    if not docs:
         return ""
     spec = _helper_spec(defn)
+    # Thinking counts against the output limit on local servers.
+    room = 0 if (spec.reasoning_effort or "none").lower() == "none" else 2000
     situation = req.situation()
     words = max(80, int(budget / 6.5))
     instructions = f"\n\n{defn.brief_prompt.strip()}" if defn.brief_prompt.strip() else ""
-    batches = _batches(_documents(passages), BRIEF_BATCH_CHARS)
+    # Some local models loop when decoded greedily: the retriever's model can set a temperature.
+    temperature = defn.model.temperature if defn.model.temperature is not None else 0.0
+    batches = _batches(docs, defn.brief_batch_chars)
     meta["brief_batches"] = len(batches)
+    brief_tokens = int(words * 2.5) + 200 + room
     if len(batches) == 1:
-        source, material = "Here are documents from the library:", batches[0]
-    else:
-        async def one(batch: str) -> str:
-            out = await complete(spec, [{"role": "user", "content": MAP_PROMPT.format(
-                situation=situation, docs=batch)}], max_tokens=1500, temperature=0.0)
-            ledger.add(out)
-            return out.text.strip()
+        text = await _helper_text(spec, [
+            {"role": "system", "content": LIBRARY_SYSTEM.format(docs=batches[0])},
+            {"role": "user", "content": BRIEF_PROMPT.format(situation=situation, words=words,
+                                                            instructions=instructions)}],
+            brief_tokens, ledger, temperature)
+        return text[:budget]
 
-        notes = [n for n in await asyncio.gather(*(one(b) for b in batches))
-                 if n and n.strip().upper() != "NONE"]
-        meta["brief_notes"] = len(notes)
-        if not notes:
-            return "The library has nothing relevant to this situation."
-        source = "Readers went through the library and took these notes:"
-        material = "\n\n---\n\n".join(notes)
-    out = await complete(spec, [{"role": "user", "content": REDUCE_PROMPT.format(
-        situation=situation, source=source, material=material, words=words,
-        instructions=instructions)}], max_tokens=int(words * 2.5) + 200, temperature=0.0)
-    ledger.add(out)
-    return out.text.strip()[:budget]
+    async def one(batch: str) -> str:
+        return await _helper_text(spec, [
+            {"role": "system", "content": LIBRARY_SYSTEM.format(docs=batch)},
+            {"role": "user", "content": MAP_PROMPT.format(situation=situation)}], 1500 + room, ledger, temperature)
+
+    notes = [n for n in await asyncio.gather(*(one(b) for b in batches))
+             if n and n.strip().upper() != "NONE"]
+    meta["brief_notes"] = len(notes)
+    if not notes:
+        return "The library has nothing relevant to this situation."
+    text = await _helper_text(spec, [{"role": "user", "content": REDUCE_PROMPT.format(
+        situation=situation, material="\n\n---\n\n".join(notes), words=words,
+        instructions=instructions)}], brief_tokens, ledger, temperature)
+    return text[:budget]
 
 
 # ------------------------------------------------------------------------ run

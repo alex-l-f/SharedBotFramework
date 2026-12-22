@@ -8,6 +8,7 @@ import { ModesEditor } from './ModesEditor';
 import { NodeContextEditor } from './NodeContextEditor';
 import { PROMPT_VARS_HELP, removeNode, renameNode, updateNode, type Selection } from './systemOps';
 import { ToolConfigOverrides } from './ToolConfigOverrides';
+import { withBase } from '../../lib/base';
 
 export function NodeInspector({
   system,
@@ -77,7 +78,7 @@ export function NodeInspector({
           <span className="row space-between">
             Agent
             {node.agent && (
-              <a href={`/agents/${node.agent}`} target="_blank" rel="noreferrer" className="small">
+              <a href={withBase(`/agents/${node.agent}`)} target="_blank" rel="noreferrer" className="small">
                 open agent ↗
               </a>
             )}

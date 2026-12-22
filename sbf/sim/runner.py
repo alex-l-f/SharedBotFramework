@@ -18,6 +18,10 @@ the server's event loop:
 
 A run interrupted by a server restart resumes its queued conversations;
 the ones that were mid-way are marked failed and can be retried.
+
+With simulation hours in the settings (``sbf.sim.hours``), a run outside
+them is ``waiting``: no conversation or judging starts until the window
+opens (those already going finish), unless the run has ``start_now``.
 """
 
 from __future__ import annotations
@@ -32,7 +36,7 @@ from ..memory import memory_store
 from ..runtime import CompileError, compile_system, get_engine
 from ..schemas import PersonaDef, RubricDef, ScenarioDef, SimRunConfig
 from ..workspace import ACTOR, NotFound, now_iso, workspace
-from . import results, store
+from . import hours, results, store
 from .judge import checks, judge
 from .simulator import assistant_view, next_message
 
@@ -106,6 +110,15 @@ class Runner:
         self.tasks: dict[str, asyncio.Task] = {}
         self.judging: dict[str, asyncio.Task] = {}
         self.cancelled: set[str] = set()
+        # Simulation hours: runs told to start now whatever the hours, runs
+        # held back by them (conversations / judging), conversations going
+        # per run, and what wakes a run's waiters early.
+        self.released: set[str] = set()
+        self.judge_released: set[str] = set()
+        self.held: set[str] = set()
+        self.judge_held: set[str] = set()
+        self.inflight: dict[str, int] = {}
+        self.wake: dict[str, asyncio.Event] = {}
 
     def running(self, run_id: str) -> bool:
         task = self.tasks.get(run_id)
@@ -115,9 +128,57 @@ class Runner:
         task = self.judging.get(run_id)
         return bool(task and not task.done())
 
+    def waiting(self, run_id: str) -> bool:
+        """Is this run (its conversations, or a judging) held back by the simulation hours?"""
+        return run_id in self.held or run_id in self.judge_held
+
+    def _event(self, run_id: str) -> asyncio.Event:
+        return self.wake.setdefault(run_id, asyncio.Event())
+
+    async def _hours(self, run_id: str, start_now: bool = False, judging: bool = False) -> None:
+        """Return once this run may use the models: the hours are open, it
+        was told to start now, or (conversations) it was cancelled, which the
+        caller checks. A run with no conversation going shows as waiting."""
+        if start_now:
+            return
+        held, released = (self.judge_held, self.judge_released) if judging else (self.held, self.released)
+        event = self._event(run_id)
+        shown = False
+        try:
+            while not (hours.is_open() or run_id in released or (not judging and run_id in self.cancelled)):
+                held.add(run_id)
+                if not judging and not shown and not self.inflight.get(run_id):
+                    store.update_run(run_id, status="waiting")
+                    shown = True
+                try:
+                    await asyncio.wait_for(event.wait(), timeout=20)
+                    event.clear()   # (everyone waiting on it has been woken)
+                except asyncio.TimeoutError:
+                    pass
+        finally:
+            held.discard(run_id)
+        if shown and run_id not in self.cancelled:
+            run = store.get_run(run_id) or {}
+            store.update_run(run_id, status="running", started_at=run.get("started_at") or now_iso())
+
+    def release(self, run_id: str) -> bool:
+        """Start what the simulation hours hold back of this run, now."""
+        if not self.waiting(run_id):
+            return False
+        if run_id in self.judge_held:
+            self.judge_released.add(run_id)
+        if run_id in self.held:
+            self.released.add(run_id)
+            run = store.get_run(run_id)
+            if run:
+                store.update_run(run_id, config={**run["config"], "start_now": True})
+        self._event(run_id).set()
+        return True
+
     def rejudge(self, run_id: str, rubric: RubricDef, conv_ids: list[int] | None = None,
-                model=None, concurrency: int = 4) -> int:
-        """Grade a run's finished conversations with a rubric, in the background."""
+                model=None, concurrency: int = 4, start_now: bool = False) -> int:
+        """Grade a run's finished conversations with a rubric, in the background
+        (within the simulation hours, unless ``start_now``)."""
         if self.is_judging(run_id):
             raise RuntimeError("This run is already being judged")
         run = store.get_run(run_id)
@@ -127,6 +188,7 @@ class Runner:
 
         async def one(conv):
             async with slots:
+                await self._hours(run_id, start_now, judging=True)
                 scenario = ScenarioDef.model_validate(run["definitions"]["scenarios"][conv["scenario_id"]])
                 try:
                     await judge_conversation(conv, rubric, scenario, model)
@@ -136,18 +198,32 @@ class Runner:
         async def all_():
             await asyncio.gather(*(one(c) for c in convs))
 
+        self.judge_released.discard(run_id)
         task = asyncio.get_running_loop().create_task(all_())
         self.judging[run_id] = task
-        task.add_done_callback(lambda _t: self.judging.pop(run_id, None))
+
+        def done(_task):
+            self.judging.pop(run_id, None)
+            self.judge_held.discard(run_id)
+
+        task.add_done_callback(done)
         return len(convs)
 
     def start(self, run_id: str) -> None:
         if self.running(run_id):
             return
         self.cancelled.discard(run_id)
+        self.released.discard(run_id)
         task = asyncio.get_running_loop().create_task(self._run(run_id))
         self.tasks[run_id] = task
-        task.add_done_callback(lambda _t: self.tasks.pop(run_id, None))
+
+        def done(_task):
+            self.tasks.pop(run_id, None)
+            self.inflight.pop(run_id, None)
+            self.held.discard(run_id)
+            self.released.discard(run_id)
+
+        task.add_done_callback(done)
 
     def resume(self) -> None:
         """At startup: runs left running by a restart continue."""
@@ -159,8 +235,12 @@ class Runner:
             self.start(run["id"])
 
     def cancel(self, run_id: str) -> None:
-        """Queued conversations are cancelled; running ones stop after their current turn."""
+        """Queued conversations are cancelled; running ones stop after their
+        current turn; a judging that waits for the simulation hours is dropped."""
         self.cancelled.add(run_id)
+        self._event(run_id).set()
+        if run_id in self.judge_held and self.is_judging(run_id):
+            self.judging[run_id].cancel()
         for conv in store.list_conversations(run_id):
             if conv["status"] == "queued":
                 store.update_conversation(conv["id"], status="cancelled")
@@ -174,7 +254,10 @@ class Runner:
         if run is None:
             return
         config = SimRunConfig.model_validate(run["config"])
-        store.update_run(run_id, status="running", started_at=run["started_at"] or now_iso())
+        if config.start_now or hours.is_open():
+            store.update_run(run_id, status="running", started_at=run["started_at"] or now_iso())
+        else:
+            store.update_run(run_id, status="waiting")
         try:
             compiled = {}
             for sid in config.systems:
@@ -189,10 +272,15 @@ class Runner:
 
         async def one(conv: dict):
             async with slots:
+                await self._hours(run_id, config.start_now)
                 if run_id in self.cancelled:
                     store.update_conversation(conv["id"], status="cancelled")
                     return
-                await self._conversation(run, config, conv, compiled[conv["system_id"]])
+                self.inflight[run_id] = self.inflight.get(run_id, 0) + 1
+                try:
+                    await self._conversation(run, config, conv, compiled[conv["system_id"]])
+                finally:
+                    self.inflight[run_id] -= 1
 
         queued = [c for c in store.list_conversations(run_id) if c["status"] == "queued"]
         await asyncio.gather(*(one(c) for c in queued))

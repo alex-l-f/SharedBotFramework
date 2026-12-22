@@ -17,7 +17,7 @@ const ICONS: Record<string, ReactNode> = {
       <circle cx="19" cy="12" r="1.6" fill="currentColor" stroke="none" />
     </>
   ),
-  send: <path d="M12 19V5M5 12l7-7 7 7" />,
+  send: <path d="M4 12 20 4l-6 16-3-7z" />,
   close: <path d="M18 6 6 18M6 6l12 12" />,
   back: <path d="M19 12H5M12 19l-7-7 7-7" />,
   external: (
@@ -291,12 +291,29 @@ function CourseCard({ o, onOpen }: { o: PublicViewerOutput; onOpen?: (o: PublicV
   );
 }
 
+/** Up to two initials of the chat's title ("R2MR Coach" → "RC"). */
+export function initialsOf(title: string): string {
+  const words = title.split(/[^\p{L}\p{N}]+/u).filter(Boolean);
+  return (words.length > 1 ? words[0][0] + words[1][0] : (words[0] ?? 'C').slice(0, 2)).toUpperCase();
+}
+
+/** The assistant's mark beside its messages and in the header. */
+export function Avatar({ initials, size = 'sm' }: { initials: string; size?: 'sm' | 'lg' }) {
+  return (
+    <span className={`pc-avatar pc-avatar-${size}`} aria-hidden="true">
+      {initials}
+    </span>
+  );
+}
+
 export function MessageView({
   item,
+  initials,
   onOpenCourse,
   onRetry,
 }: {
   item: Item;
+  initials: string;
   onOpenCourse?: (o: PublicViewerOutput) => void;
   onRetry?: (text: string, key: string) => void;
 }) {
@@ -331,6 +348,7 @@ export function MessageView({
     case 'message':
       return (
         <div className="pc-msg pc-msg-bot">
+          <Avatar initials={initials} />
           <div className="pc-bubble">
             <Markdown>{o.content}</Markdown>
           </div>
@@ -353,13 +371,24 @@ export function MessageView({
   }
 }
 
-export function Typing() {
+/** Shown from sending until the turn is done; the words change the longer it takes. */
+export function Typing({ initials, replied }: { initials: string; replied: boolean }) {
+  const [seconds, setSeconds] = useState(0);
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds((s) => s + 1), 1000);
+    return () => window.clearInterval(timer);
+  }, []);
+  const label = replied ? 'Still working…' : seconds < 6 ? 'Thinking…' : seconds < 25 ? 'Looking through the material…' : 'Putting this together…';
   return (
     <div className="pc-msg pc-msg-bot" role="status" aria-label="Replying">
-      <div className="pc-bubble pc-typing" aria-hidden="true">
-        <span />
-        <span />
-        <span />
+      <Avatar initials={initials} />
+      <div className="pc-bubble pc-typing">
+        <span className="pc-dots" aria-hidden="true">
+          <span />
+          <span />
+          <span />
+        </span>
+        <span className="pc-typing-label">{label}</span>
       </div>
     </div>
   );
@@ -435,20 +464,57 @@ export function Composer({
         }}
       />
       {left < 300 && <span className="pc-count">{left}</span>}
-      <button type="submit" className="pc-send" disabled={disabled || !canSend || !text.trim()} aria-label="Send">
-        <Icon name="send" />
+      <button type="submit" className="pc-send" disabled={disabled || !canSend || !text.trim()}>
+        <Icon name="send" size={17} />
+        <span>Send</span>
       </button>
     </form>
   );
 }
 
-/** A course page beside the chat (wide screens) or over it (phones). Same origin: the SCORM shim is on window.top. */
-export function CourseViewer({ url, title, full, onClose }: { url: string; title: string; full: boolean; onClose: () => void }) {
-  // Course pages may set the top window's title; restore ours afterwards.
+export interface CoursePage {
+  url: string;
+  title: string;
+}
+
+const VIEWER_WIDTH_KEY = 'pc-viewer-width';
+
+/**
+ * A course page beside the chat (wide screens; drag its edge to resize) or over it (phones).
+ * `pages` are the pages shared so far in this conversation: with more than one, the head lets
+ * the visitor move between them. Same origin: the SCORM shim is on window.top.
+ */
+export function CourseViewer({
+  page,
+  pages,
+  full,
+  onSelect,
+  onClose,
+}: {
+  page: CoursePage;
+  pages: CoursePage[];
+  full: boolean;
+  onSelect: (p: CoursePage) => void;
+  onClose: () => void;
+}) {
+  const { url, title } = page;
+  const [width, setWidth] = useState<number | null>(() => {
+    const saved = Number(window.localStorage.getItem(VIEWER_WIDTH_KEY));
+    return saved >= 320 ? saved : null;
+  });
+  const [dragging, setDragging] = useState(false);
+  // Course pages set the top window's title (same origin): keep ours.
   useEffect(() => {
     const original = document.title;
+    const keep = () => {
+      if (document.title !== original) document.title = original;
+    };
+    const el = document.querySelector('title');
+    const observer = el ? new MutationObserver(keep) : null;
+    if (el) observer?.observe(el, { childList: true, characterData: true, subtree: true });
     return () => {
-      document.title = original;
+      observer?.disconnect();
+      keep();
     };
   }, []);
   useEffect(() => {
@@ -457,22 +523,85 @@ export function CourseViewer({ url, title, full, onClose }: { url: string; title
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [full, onClose]);
+
+  const clamp = (w: number) => Math.round(Math.max(320, Math.min(w, window.innerWidth - 360)));
+  const startDrag = (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    e.currentTarget.setPointerCapture(e.pointerId);
+    setDragging(true);
+  };
+  const drag = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (dragging) setWidth(clamp(window.innerWidth - e.clientX));
+  };
+  const endDrag = () => {
+    setDragging(false);
+    if (width) window.localStorage.setItem(VIEWER_WIDTH_KEY, String(width));
+  };
+  const nudge = (e: React.KeyboardEvent) => {
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    e.preventDefault();
+    const current = width ?? (e.currentTarget.parentElement?.getBoundingClientRect().width || 480);
+    const next = clamp(current + (e.key === 'ArrowLeft' ? 40 : -40));
+    setWidth(next);
+    window.localStorage.setItem(VIEWER_WIDTH_KEY, String(next));
+  };
+
+  const known = pages.some((p) => p.url === url);
   return (
-    <aside className={`pc-viewer${full ? ' full' : ''}`} aria-label="Course page">
+    <aside
+      className={`pc-viewer${full ? ' full' : ''}${dragging ? ' dragging' : ''}`}
+      style={!full && width ? { width: clamp(width) } : undefined}
+      aria-label="Course page"
+    >
+      {!full && (
+        <div
+          className="pc-viewer-resizer"
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize the course page"
+          tabIndex={0}
+          onPointerDown={startDrag}
+          onPointerMove={drag}
+          onPointerUp={endDrag}
+          onPointerCancel={endDrag}
+          onKeyDown={nudge}
+        />
+      )}
       <div className="pc-viewer-head">
         {full && (
           <button type="button" className="pc-btn pc-btn-quiet" onClick={onClose}>
             <Icon name="back" size={16} /> Chat
           </button>
         )}
-        <strong className="pc-viewer-title" title={title}>
-          {title || 'Course page'}
-        </strong>
+        <span className="pc-viewer-mark">
+          <Icon name="course" size={18} />
+        </span>
+        {pages.length > 1 && known ? (
+          <select
+            className="pc-viewer-select"
+            aria-label="Course pages shared in this conversation"
+            value={url}
+            onChange={(e) => {
+              const next = pages.find((p) => p.url === e.target.value);
+              if (next) onSelect(next);
+            }}
+          >
+            {pages.map((p) => (
+              <option key={p.url} value={p.url}>
+                {p.title || 'Course page'}
+              </option>
+            ))}
+          </select>
+        ) : (
+          <strong className="pc-viewer-title" title={title}>
+            {title || 'Course page'}
+          </strong>
+        )}
         <a className="pc-icon-btn" href={url} target="_blank" rel="noreferrer" aria-label="Open in a new tab" title="Open in a new tab">
           <Icon name="external" size={18} />
         </a>
         {!full && (
-          <button type="button" className="pc-icon-btn" aria-label="Close the course page" onClick={onClose}>
+          <button type="button" className="pc-icon-btn" aria-label="Close the course page" title="Close" onClick={onClose}>
             <Icon name="close" size={18} />
           </button>
         )}

@@ -62,6 +62,7 @@ import type {
   ScenarioDef,
   Settings,
   SimConversationDetail,
+  SimHours,
   SimPlan,
   SimRunConfig,
   SimRunDetail,
@@ -78,6 +79,7 @@ import type {
   WizardAnswers,
   WizardDraft,
 } from './types';
+import { BASE } from './lib/base';
 
 export class ApiError extends Error {
   readonly status: number;
@@ -197,7 +199,7 @@ async function send(method: string, path: string, body?: unknown, opts: RequestO
   const headers: Record<string, string> = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (opts.ifMatch) headers['If-Match'] = opts.ifMatch;
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${BASE}/api${path}`, {
     method,
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -221,7 +223,7 @@ const del = <T = { ok: boolean }>(path: string, ifMatch?: string | null) => requ
 
 /** Multipart upload; the browser sets the Content-Type (with its boundary). */
 async function upload<T>(path: string, form: FormData): Promise<T> {
-  const res = await fetch(`/api${path}`, { method: 'POST', body: form });
+  const res = await fetch(`${BASE}/api${path}`, { method: 'POST', body: form });
   if (!res.ok) throw await toError(res, path);
   return (await res.json()) as T;
 }
@@ -237,7 +239,7 @@ async function download(path: string, body: unknown): Promise<{ blob: Blob; file
 
 /** Opens a streaming (SSE) response; throws ApiError on non-2xx. */
 async function stream(method: string, path: string, body: unknown, signal?: AbortSignal): Promise<Response> {
-  const res = await fetch(`/api${path}`, {
+  const res = await fetch(`${BASE}/api${path}`, {
     method,
     headers: body !== undefined ? { 'Content-Type': 'application/json', Accept: 'text/event-stream' } : { Accept: 'text/event-stream' },
     body: body !== undefined ? JSON.stringify(body) : undefined,
@@ -336,7 +338,7 @@ export const api = {
       return upload<UploadResult>(`/datasets/${enc(id)}/files`, form);
     },
     removeFile: (id: string, fileId: number) => del(`/datasets/${enc(id)}/files/${fileId}`),
-    rawUrl: (id: string, fileId: number) => `/api/datasets/${enc(id)}/files/${fileId}/raw`,
+    rawUrl: (id: string, fileId: number) => `${BASE}/api/datasets/${enc(id)}/files/${fileId}/raw`,
     process: (id: string, body: { mode: ProcessMode; file_ids?: number[]; only_stale?: boolean }) =>
       post<{ queued: number }>(`/datasets/${enc(id)}/process`, body),
     items: (id: string, q: { q?: string; file_id?: number; limit?: number; offset?: number }) =>
@@ -344,7 +346,7 @@ export const api = {
     item: (id: string, itemId: number) => get<ItemDetail>(`/datasets/${enc(id)}/items/${itemId}`),
     updateItem: (id: string, itemId: number, body: { title?: string; fields?: Record<string, unknown> }, ifMatch?: string | null) =>
       put<ItemDetail>(`/datasets/${enc(id)}/items/${itemId}`, body, ifMatch),
-    itemFileUrl: (id: string, itemId: number) => `/api/datasets/${enc(id)}/items/${itemId}/file`,
+    itemFileUrl: (id: string, itemId: number) => `${BASE}/api/datasets/${enc(id)}/items/${itemId}/file`,
     /** Runs field extraction on one item with the draft definition (one LLM call; nothing is saved). */
     extractPreview: (id: string, itemId: number, draft?: DatasetDef) =>
       post<ExtractPreview>(`/datasets/${enc(id)}/extract-preview`, { item_id: itemId, draft }),
@@ -439,19 +441,23 @@ export const api = {
       get<SimRunDetail>(`/simulations/${enc(id)}${rubric ? `?rubric=${enc(rubric)}` : ''}`),
     /** What a config would run (count, turn bound, problems) without starting it. */
     plan: (c: SimRunConfig) => post<SimPlan>('/simulations/plan', c),
-    /** Starts the run immediately (real LLM calls). */
+    /** Starts the run (real LLM calls); outside the simulation hours it waits, unless `start_now`. */
     start: (c: SimRunConfig) => post<SimRunDetail>('/simulations', c),
+    /** The simulation hours of the settings, and whether they are open now. */
+    hours: () => get<SimHours>('/simulations/hours'),
+    /** Starts what waits for the simulation hours, now (403 for those who may not override them). */
+    startNow: (id: string) => post<SimRunDetail>(`/simulations/${enc(id)}/start-now`, {}),
     cancel: (id: string) => post<SimRunDetail>(`/simulations/${enc(id)}/cancel`, {}),
     /** Re-runs failed / cancelled conversations (409 while the run is going). */
     retry: (id: string, conversationIds?: number[]) =>
       post<{ retried: number }>(`/simulations/${enc(id)}/retry`, { conversation_ids: conversationIds }),
     /** Grades finished conversations with a rubric in the background (409 while already judging). */
     judge: (id: string, body: { rubric: string; conversation_ids?: number[]; model?: ModelSpec | null }) =>
-      post<{ judging: number }>(`/simulations/${enc(id)}/judge`, body),
+      post<{ judging: number; waiting?: boolean }>(`/simulations/${enc(id)}/judge`, body),
     remove: (id: string) => del(`/simulations/${enc(id)}`),
     summary: (id: string, rubric?: string | null) => get<SimSummary>(`/simulations/${enc(id)}/summary`, { rubric }),
     exportUrl: (id: string, format: 'jsonl' | 'csv', full: boolean, rubric?: string | null) =>
-      withQuery(`/api/simulations/${enc(id)}/export`, { format, full, rubric }),
+      withQuery(`${BASE}/api/simulations/${enc(id)}/export`, { format, full, rubric }),
     conversation: (convId: number) => get<SimConversationDetail>(`/simulations/conversations/${convId}`),
     /** The simulator's (and judge's) prompt; drafts allowed so unsaved edits preview. */
     previewPrompts: (body: {

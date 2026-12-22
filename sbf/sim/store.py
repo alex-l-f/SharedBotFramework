@@ -188,7 +188,7 @@ def delete_run(run_id: str) -> list[dict]:
 
 def active_runs() -> list[dict]:
     with _connect() as conn:
-        rows = conn.execute("SELECT * FROM sim_runs WHERE status IN ('queued', 'running')").fetchall()
+        rows = conn.execute("SELECT * FROM sim_runs WHERE status IN ('queued', 'running', 'waiting')").fetchall()
     return [_run(r) for r in rows]
 
 

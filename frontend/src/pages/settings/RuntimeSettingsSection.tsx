@@ -10,7 +10,7 @@ import { useLoad, useSaveShortcut } from '../../lib/hooks';
 import { usePresence } from '../../lib/presence';
 import { invalidate } from '../../lib/refdata';
 import { compactModel, isEqual } from '../../lib/util';
-import { EMBEDDER_PROVIDERS, type EmbedderProvider, type EmbedderSpec, type KnowledgeBackend, type ModelSpec, type Settings, type StaticMount } from '../../types';
+import { EMBEDDER_PROVIDERS, type EmbedderProvider, type EmbedderSpec, type KnowledgeBackend, type ModelSpec, type Settings, type SimulationHoursSettings, type StaticMount } from '../../types';
 
 // Unknown keys are kept: PUT /api/settings replaces the whole object. The
 // version (what a save is based on) is kept apart from the draft.
@@ -21,6 +21,9 @@ const normalize = ({ version: _v, ...s }: Settings): Settings => ({
     Object.entries(s.embedders ?? {}).map(([k, v]) => [k, { ...v, api_base: v.api_base ? v.api_base : null }]),
   ),
 });
+
+const DEFAULT_HOURS: SimulationHoursSettings = { enabled: false, start: '21:00', end: '06:00', timezone: '', override: 'admin' };
+const CLOCK = /^([01]?\d|2[0-3]):[0-5]\d$/;
 
 const PROVIDER_HELP: Record<EmbedderProvider, string> = {
   sentence_transformers: 'A local model (GPU when available), e.g. google/embeddinggemma-300m',
@@ -320,6 +323,8 @@ export function RuntimeSettingsSection({ onDirty, active }: { onDirty: (d: boole
         </form>
       </section>
 
+      <SimulationHoursPanel value={draft.simulation_hours ?? DEFAULT_HOURS} onChange={(v) => set('simulation_hours', v)} />
+
       <section className="panel">
         <h2 className="panel-title">Static content</h2>
         <Field label="SCORM root" hint="Where open_course_page looks for SCORM packages (served under /scorm/)">
@@ -336,6 +341,42 @@ export function RuntimeSettingsSection({ onDirty, active }: { onDirty: (d: boole
         </Field>
       </section>
     </div>
+  );
+}
+
+function SimulationHoursPanel({ value, onChange }: { value: SimulationHoursSettings; onChange: (v: SimulationHoursSettings) => void }) {
+  const set = <K extends keyof SimulationHoursSettings>(key: K, v: SimulationHoursSettings[K]) => onChange({ ...value, [key]: v });
+  const wrong = (t: string) =>
+    value.enabled && !CLOCK.test(t.trim()) ? <span className="text-danger">Write HH:MM on a 24-hour clock, e.g. 21:00</span> : undefined;
+  return (
+    <section className="panel" id="simulation-hours">
+      <h2 className="panel-title">Simulation hours</h2>
+      <p className="muted small" style={{ marginTop: 0 }}>
+        Simulations use the same models as people's chats. With hours set, a run started outside them waits for the window; when the window
+        closes, conversations that are going finish and the rest wait for the next one. Re-judging waits the same way.
+      </p>
+      <label className="check">
+        <input type="checkbox" checked={value.enabled} onChange={(e) => set('enabled', e.target.checked)} /> Only run simulations during these
+        hours
+      </label>
+      <div className="grid-2" style={{ marginTop: 8 }}>
+        <Field label="From" hint={wrong(value.start)}>
+          <input className="mono" value={value.start} placeholder="21:00" disabled={!value.enabled} onChange={(e) => set('start', e.target.value)} />
+        </Field>
+        <Field label="Until" hint={wrong(value.end) ?? 'Earlier than From: a window over midnight.'}>
+          <input className="mono" value={value.end} placeholder="06:00" disabled={!value.enabled} onChange={(e) => set('end', e.target.value)} />
+        </Field>
+        <Field label="Time zone" hint="A name such as America/Edmonton. Empty: the server's own clock.">
+          <input className="mono" value={value.timezone} placeholder="server time" disabled={!value.enabled} onChange={(e) => set('timezone', e.target.value)} />
+        </Field>
+        <Field label="Who may start a run outside the hours" hint="They get a “Start now” choice on a new or waiting run.">
+          <select value={value.override} disabled={!value.enabled} onChange={(e) => set('override', e.target.value as SimulationHoursSettings['override'])}>
+            <option value="admin">Admins only</option>
+            <option value="editor">Editors and admins</option>
+          </select>
+        </Field>
+      </div>
+    </section>
   );
 }
 

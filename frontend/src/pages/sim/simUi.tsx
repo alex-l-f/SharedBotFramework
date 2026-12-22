@@ -1,9 +1,11 @@
 // Small pieces shared by the Simulations pages (runs, personas, scenarios, rubrics).
 
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { Link, useLocation } from 'react-router-dom';
+import { api } from '../../api';
 import { Badge, Spinner, type Tone } from '../../components/ui';
-import type { Stats } from '../../types';
+import { useLoad } from '../../lib/hooks';
+import type { SimHours, Stats } from '../../types';
 
 const TABS: { to: string; label: string; match: (path: string) => boolean }[] = [
   {
@@ -65,6 +67,7 @@ export const SIM_HELP: Record<'runs' | 'personas' | 'scenarios' | 'rubrics', Rea
 
 export const STATUS_TONE: Record<string, Tone> = {
   queued: 'muted',
+  waiting: 'warn',
   running: 'accent',
   judging: 'observe',
   completed: 'ok',
@@ -83,7 +86,48 @@ export function SimStatusBadge({ status, title }: { status: string; title?: stri
 }
 
 export function isActiveRun(r: { status: string; active?: boolean; judging?: boolean }): boolean {
-  return !!r.active || !!r.judging || r.status === 'queued' || r.status === 'running';
+  return !!r.active || !!r.judging || r.status === 'queued' || r.status === 'running' || r.status === 'waiting';
+}
+
+// --------------------------------------------------------- simulation hours
+
+/** The simulation hours of the settings, re-read every minute (null until loaded, or when they can't be read). */
+export function useSimHours(): SimHours | null {
+  const hours = useLoad(api.simulations.hours, []);
+  const { reload } = hours;
+  useEffect(() => {
+    const t = setInterval(reload, 60_000);
+    return () => clearInterval(t);
+  }, [reload]);
+  return hours.data ?? null;
+}
+
+/** "21:00" of an ISO timestamp, on the clock it was written for (the hours' own time zone). */
+export function clockOf(iso: string | null | undefined): string {
+  return iso ? iso.slice(11, 16) : '';
+}
+
+/** "21:00 to 06:00 (MST)" */
+export function hoursRange(h: SimHours): string {
+  return `${h.start} to ${h.end}${h.timezone ? ` (${h.timezone})` : ''}`;
+}
+
+/** A line about the simulation hours; nothing when simulations may run at any time. */
+export function SimHoursNote({ hours }: { hours: SimHours | null }) {
+  if (!hours?.enabled) return null;
+  return (
+    <div className={`notice notice-${hours.open ? 'info' : 'warn'}`}>
+      Simulations run from <b>{hoursRange(hours)}</b>, so they don't slow down people using the chats.{' '}
+      {hours.open ? (
+        <>Open now, until {clockOf(hours.closes_at)}. Conversations still queued then wait for the next night.</>
+      ) : (
+        <>
+          Closed now: a run started now <b>waits until {clockOf(hours.opens_at)}</b>
+          {hours.can_override ? ', unless you start it at once.' : `. Only ${hours.override}s can start one at once.`}
+        </>
+      )}
+    </div>
+  );
 }
 
 export function isBusyConv(status: string): boolean {

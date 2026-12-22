@@ -16,11 +16,12 @@ import json
 import os
 import logging
 import mimetypes
+import re
 from pathlib import Path
 from typing import Any
 
 from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Request
-from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
 from . import __version__, auth, db
@@ -75,6 +76,23 @@ class _PublicCacheControl:
 
 
 app.add_middleware(_PublicCacheControl)
+
+
+class _ApiDocsNeedAccount:
+    """FastAPI's own pages describing the API (/docs, /openapi.json) are plain
+    routes the auth guard never sees: with accounts on, they need a session."""
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] == "http" and scope.get("path") in auth.API_DOCS and auth.auth_enabled():
+            if auth.session_user(auth.session_token(Request(scope))) is None:
+                return await JSONResponse({"detail": "Sign in to continue"}, status_code=401)(scope, receive, send)
+        await self.inner(scope, receive, send)
+
+
+app.add_middleware(_ApiDocsNeedAccount)
 
 
 @app.exception_handler(NotFound)
@@ -663,19 +681,33 @@ app.include_router(wizard_router)
 FRONTEND = ROOT / "frontend" / "dist"
 
 
+def _page(page: Path, request: Request, headers: dict[str, str], base_meta: bool = False):
+    """A built page. Behind a reverse proxy that serves the app under a path
+    (``X-Forwarded-Prefix``), the page's own files are addressed under that
+    path, and (``base_meta``) the page is told the path, for its routes and
+    its API calls."""
+    prefix = auth.forwarded_prefix(request)
+    if not prefix:
+        return FileResponse(page, headers=headers)
+    html = re.sub(r'\b(href|src)="/(?!/)', rf'\1="{prefix}/', page.read_text(encoding="utf-8"))
+    if base_meta:
+        html = html.replace("<head>", f'<head>\n    <meta name="sbf-base" content="{prefix}" />', 1)
+    return HTMLResponse(html, headers=headers)
+
+
 @app.get("/c/{token}", include_in_schema=False)
-def public_chat_page(token: str):
+def public_chat_page(token: str, request: Request):
     """The standalone chat page of a chat link (its own small bundle; it
     talks only to /api/public/<token>)."""
     page = FRONTEND / "chat.html"
     if not page.exists():
         return JSONResponse({"detail": "Frontend not built"}, status_code=404)
-    return FileResponse(page, headers={"Cache-Control": "no-cache", "Referrer-Policy": "no-referrer",
-                                       "X-Robots-Tag": "noindex"})
+    return _page(page, request, {"Cache-Control": "no-cache", "Referrer-Policy": "no-referrer",
+                                 "X-Robots-Tag": "noindex"})
 
 
 @app.get("/{path:path}", include_in_schema=False)
-def frontend(path: str):
+def frontend(path: str, request: Request):
     if path.startswith("api/"):
         raise HTTPException(404)
     target = (FRONTEND / path).resolve()
@@ -684,7 +716,7 @@ def frontend(path: str):
     index = FRONTEND / "index.html"
     if index.exists():
         # Revalidate on every load so a rebuilt bundle is picked up at once.
-        return FileResponse(index, headers={"Cache-Control": "no-cache"})
+        return _page(index, request, {"Cache-Control": "no-cache", "X-Robots-Tag": "noindex"}, base_meta=True)
     return JSONResponse({"detail": "Frontend not built: cd frontend && npm install && npm run build"},
                         status_code=404)
 

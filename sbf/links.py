@@ -23,6 +23,7 @@ from __future__ import annotations
 import collections
 import hashlib
 import json
+import re
 import secrets
 import threading
 import time
@@ -82,6 +83,10 @@ def _connect():
         with _lock:
             with db.connect() as conn:
                 conn.executescript(_SCHEMA)
+                if "short_name" not in {r["name"] for r in conn.execute("PRAGMA table_info(chat_links)")}:
+                    conn.execute("ALTER TABLE chat_links ADD COLUMN short_name TEXT")
+                conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS chat_links_short_name ON chat_links(short_name) "
+                             "WHERE short_name IS NOT NULL")
             _ready = True
     return db.connect()
 
@@ -91,6 +96,9 @@ class LinkSettings(BaseModel):
                                    "off: conversations exist only in server memory while open")
     remember_visitors: bool = Field(False, description="A memory profile per visitor (cookie in their "
                                     "browser), so the system's memory works across visits")
+    fresh_visits: bool = Field(False, description="Every visit starts a new conversation: the page never "
+                               "reopens or lists an earlier one (for a link many people use, perhaps on "
+                               "the same device)")
     title: str = Field("", description="Page title (default: the system's UI title or name)")
     welcome: str | None = Field(None, description="Markdown before the first message (default: the system's)")
     starters: list[str] | None = Field(None, description="Suggested first messages (default: the system's)")
@@ -104,6 +112,29 @@ class LinkSettings(BaseModel):
                               "long without a message")
 
 
+_SHORT_NAME = re.compile(r"[a-z0-9][a-z0-9-]{1,38}[a-z0-9]")
+
+
+class ShortNameTaken(ValueError):
+    pass
+
+
+def clean_short_name(value: str) -> str:
+    """A link's short name (``/c/<name>`` beside the secret URL), lower-cased."""
+    name = (value or "").strip().lower()
+    if not _SHORT_NAME.fullmatch(name):
+        raise ValueError("Short names need 3 to 40 letters, digits or hyphens, starting and ending with a "
+                         "letter or digit")
+    return name
+
+
+def _free_short_name(conn, name: str, link_id: str | None) -> None:
+    row = conn.execute("SELECT id FROM chat_links WHERE (short_name = ? OR token = ?) AND id IS NOT ?",
+                       (name, name, link_id)).fetchone()
+    if row:
+        raise ShortNameTaken(f"Another link already uses the short name {name!r}")
+
+
 def _hash(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
 
@@ -115,7 +146,7 @@ def _row(row) -> dict | None:
     d["settings"] = LinkSettings.model_validate(json.loads(d["settings"] or "{}")).model_dump()
     d["active"] = bool(d["active"])
     d["has_access_code"] = bool(d.pop("access_hash", None))
-    d["path"] = f"/c/{d['token']}"
+    d["path"] = f"/c/{d.get('short_name') or d['token']}"  # the secret URL keeps working beside a short name
     return d
 
 
@@ -128,15 +159,19 @@ def _access_hash(link_id: str) -> str | None:
 # ------------------------------------------------------------------- links
 
 def create_link(label: str, system_id: str, settings: LinkSettings, access_code: str | None = None,
-                actor: str | None = None, active: bool = True) -> dict:
+                actor: str | None = None, active: bool = True, short_name: str | None = None) -> dict:
     from .auth import hash_password
     link_id, token, ts = secrets.token_hex(5), secrets.token_urlsafe(18), now_iso()
+    name = clean_short_name(short_name) if short_name else None
     with _connect() as conn:
+        if name:
+            _free_short_name(conn, name, None)
         conn.execute(
             "INSERT INTO chat_links (id, token, label, system_id, active, settings, access_hash, created_by, "
-            "created_at, updated_by, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "created_at, updated_by, updated_at, short_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (link_id, token, label.strip()[:120] or system_id, system_id, int(active),
-             settings.model_dump_json(), hash_password(access_code) if access_code else None, actor, ts, actor, ts))
+             settings.model_dump_json(), hash_password(access_code) if access_code else None, actor, ts, actor, ts,
+             name))
     return get_link(link_id)
 
 
@@ -146,8 +181,13 @@ def get_link(link_id: str) -> dict | None:
 
 
 def by_token(token: str) -> dict | None:
+    """The link at ``/c/<token>``: by its secret token, or by its short name."""
+    token = token or ""
     with _connect() as conn:
-        return _row(conn.execute("SELECT * FROM chat_links WHERE token = ?", (token or "",)).fetchone())
+        row = conn.execute("SELECT * FROM chat_links WHERE token = ?", (token,)).fetchone()
+        if row is None and token:
+            row = conn.execute("SELECT * FROM chat_links WHERE short_name = ?", (token.lower(),)).fetchone()
+        return _row(row)
 
 
 def list_links(system_id: str | None = None) -> list[dict]:
@@ -172,11 +212,17 @@ def list_links(system_id: str | None = None) -> list[dict]:
 
 def update_link(link_id: str, *, label: str | None = None, system_id: str | None = None,
                 active: bool | None = None, settings: LinkSettings | None = None,
-                access_code: str | None = None, actor: str | None = None) -> dict:
+                access_code: str | None = None, actor: str | None = None,
+                short_name: str | None = None) -> dict:
     """``access_code``: None keeps it, "" removes it, otherwise sets it (and
-    visitors who entered the old one must enter the new one)."""
+    visitors who entered the old one must enter the new one). ``short_name``:
+    None keeps it, "" removes it, otherwise sets it."""
     from .auth import hash_password
     sets, params = ["updated_by = ?", "updated_at = ?"], [actor, now_iso()]
+    name = clean_short_name(short_name) if short_name else None
+    if short_name is not None:
+        sets.append("short_name = ?")
+        params.append(name)
     if label is not None:
         sets.append("label = ?")
         params.append(label.strip()[:120] or system_id or "link")
@@ -193,6 +239,8 @@ def update_link(link_id: str, *, label: str | None = None, system_id: str | None
         sets.append("access_hash = ?")
         params.append(hash_password(access_code) if access_code else None)
     with _connect() as conn:
+        if name:
+            _free_short_name(conn, name, link_id)
         conn.execute(f"UPDATE chat_links SET {', '.join(sets)} WHERE id = ?", (*params, link_id))
         if access_code is not None:  # a new code (or none): everyone is asked again
             conn.execute("UPDATE link_visitors SET granted = 0 WHERE link_id = ?", (link_id,))

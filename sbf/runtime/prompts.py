@@ -45,7 +45,7 @@ REPLY_NOTE = """
 
 REPLYING
 
-Anything you write as plain text (outside tool calls and outside your thinking) is delivered to the user as your reply, exactly as if you had passed it to send_message. So simply write your answer; send_message still works but is not required. A response with no tool calls ends your turn, so there is no need to call finish_turn after a plain-text answer. Text written in the same response as a tool call is delivered before the tool runs, which is the right way to introduce a file or course page."""
+Anything you write as plain text (outside tool calls and outside your thinking) is delivered to the user as your reply, exactly as if you had passed it to send_message, and it ends your turn: nothing can follow it. So write plain text only as the last thing you do in a turn, once every tool call the turn needs has been made and its result read. There is no need to call finish_turn after a plain-text answer. To say something to the user before a tool call (to introduce a file or course page), use send_message in the same response as that call. Never announce an action in plain text and stop: an action you only announce does not happen."""
 
 
 def render(template: str, variables: dict) -> str:

@@ -87,11 +87,13 @@ class SwitchMode(Tool):
     requires = ("modes",)
     summary = "Switch the node to another of its modes (prompt + state, e.g. the active library)."
     description = (
-        "Switch the chatbot to a different topic mode. Each mode has its own focus area, prompt, "
-        "and resource library. Switching rebuilds the search context to point at the new topic's "
-        "library and updates how you should approach the conversation. Call this when the user's "
-        "needs no longer fit the current topic. After calling, briefly acknowledge the switch to "
-        "the user, then continue helping them in the new mode.")
+        "Load a topic for yourself. Each topic comes with its own guidance and resource library: "
+        "calling this adds that topic's guidance to your instructions and points your library "
+        "search at its material, so you can look up what is relevant to the user. Call it as soon "
+        "as you know which topic fits, and again when the user's needs move to another topic. It "
+        "is internal and silent: the user never sees it, so do not announce it or mention topics, "
+        "modes, switching or routing. After it returns, carry on with the user's request in the "
+        "same turn.")
     Config = SwitchModeConfig
 
     def model_parameters(self) -> dict:
@@ -131,6 +133,9 @@ class SwitchMode(Tool):
         ctx.emit("mode", {"mode": target, "label": mode.label or target})
         changes = ", ".join(f"{k}={v!r}" for k, v in mode.state.items())
         others = ", ".join(m for m in modes if m != target)
-        return (f"Switched to mode '{target}' ({mode.label or target}). "
+        return (f"Topic '{target}' ({mode.label or target}) is loaded: its guidance is now in your "
+                "instructions and your library search covers its material. "
                 + (f"State now: {changes}. " if changes else "")
-                + f"Reason: {args.get('reason') or ''}. Other available modes: {others}.")
+                + "The user did not see this and should not be told about it: carry on with "
+                "their request now, in this same turn. "
+                + f"Other topics you can load later: {others}.")

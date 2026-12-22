@@ -18,10 +18,17 @@ from .workspace import workspace
 router = APIRouter(prefix="/api")
 
 
+def _cookie_path(request: Request) -> str:
+    """The session cookie goes only to this app: under a reverse proxy that
+    serves it at a path of a host (``X-Forwarded-Prefix``), only to that path,
+    not to the host's other sites."""
+    return auth.forwarded_prefix(request) or "/"
+
+
 def _set_cookie(request: Request, response: Response, token: str) -> None:
     secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
     response.set_cookie(auth.cookie_name(request), token, max_age=auth.SESSION_DAYS * 86400, httponly=True,
-                        samesite="lax", secure=secure, path="/")
+                        samesite="lax", secure=secure, path=_cookie_path(request))
 
 
 # ---------------------------------------------------------------------- auth
@@ -86,7 +93,7 @@ def setup(body: SetupBody, request: Request, response: Response):
 @router.post("/auth/logout")
 def logout(request: Request, response: Response):
     auth.end_session(auth.session_token(request))
-    response.delete_cookie(auth.cookie_name(request), path="/")
+    response.delete_cookie(auth.cookie_name(request), path=_cookie_path(request))
     return {"ok": True}
 
 

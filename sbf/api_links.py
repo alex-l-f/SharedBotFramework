@@ -50,6 +50,7 @@ class LinkBody(BaseModel):
     active: bool = True
     settings: LinkSettings = Field(default_factory=LinkSettings)
     access_code: str | None = Field(None, description="Set an access code (stored hashed)")
+    short_name: str | None = Field(None, description="A short address, /c/<name>, beside the secret URL")
 
 
 class LinkUpdate(BaseModel):
@@ -58,11 +59,22 @@ class LinkUpdate(BaseModel):
     active: bool | None = None
     settings: LinkSettings | None = None
     access_code: str | None = Field(None, description='None keeps it, "" removes it')
+    short_name: str | None = Field(None, description='None keeps it, "" removes it')
 
 
 def _check_code(code: str | None) -> None:
     if code and not 8 <= len(code) <= 200:
         raise HTTPException(400, "Access codes need 8 to 200 characters")
+
+
+def _short_name(change):
+    """Run a create or update that may set a short name; its problems become 400 / 409."""
+    try:
+        return change()
+    except links.ShortNameTaken as e:
+        raise HTTPException(409, str(e)) from None
+    except ValueError as e:
+        raise HTTPException(400, str(e)) from None
 
 
 def _system(system_id: str) -> None:
@@ -92,8 +104,8 @@ def list_links(system_id: str | None = None):
 def create_link(body: LinkBody):
     _system(body.system_id)
     _check_code(body.access_code)
-    link = links.create_link(body.label, body.system_id, body.settings, body.access_code or None,
-                             ACTOR.get(), body.active)
+    link = _short_name(lambda: links.create_link(body.label, body.system_id, body.settings, body.access_code or None,
+                                                 ACTOR.get(), body.active, body.short_name or None))
     return _with_stats(link)
 
 
@@ -108,8 +120,9 @@ def update_link(link_id: str, body: LinkUpdate):
     if body.system_id is not None:
         _system(body.system_id)
     _check_code(body.access_code)
-    link = links.update_link(link_id, label=body.label, system_id=body.system_id, active=body.active,
-                             settings=body.settings, access_code=body.access_code, actor=ACTOR.get())
+    link = _short_name(lambda: links.update_link(
+        link_id, label=body.label, system_id=body.system_id, active=body.active, settings=body.settings,
+        access_code=body.access_code, actor=ACTOR.get(), short_name=body.short_name))
     return _with_stats(link)
 
 
@@ -175,7 +188,8 @@ def _visitor(request: Request, response: Response, link: dict, token: str) -> di
         secure = request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https"
         remember = link["settings"]["remember_visitors"]
         response.set_cookie(_cookie(link), value, httponly=True, samesite="lax", secure=secure,
-                            path=f"/api/public/{token}", max_age=365 * 86400 if remember else None)
+                            path=f"{auth.forwarded_prefix(request)}/api/public/{token}",
+                            max_age=365 * 86400 if remember else None)
     return links.visitor(link["id"], value)
 
 
@@ -194,7 +208,8 @@ def _system_ui(link: dict) -> dict:
     except NotFound:
         return {}
     return {"title": system.ui.title or system.name or system.id, "welcome": system.ui.welcome,
-            "starters": system.ui.starters, "show_viewer": system.ui.show_viewer}
+            "starters": system.ui.starters, "show_viewer": system.ui.show_viewer,
+            "banner": system.ui.banner}
 
 
 @public.get("")
@@ -210,7 +225,8 @@ def info(token: str, request: Request, response: Response):
     return {"title": title,
             "welcome": s["welcome"] if s["welcome"] is not None else ui.get("welcome", ""),
             "starters": s["starters"] if s["starters"] is not None else ui.get("starters", []),
-            "show_viewer": ui.get("show_viewer", True), "notice": s["notice"],
+            "show_viewer": ui.get("show_viewer", True), "banner": ui.get("banner", ""),
+            "notice": s["notice"],
             "require_consent": s["require_consent"], "saving": s["save_transcripts"],
             "remembers": s["remember_visitors"], "max_turns": s["max_turns"],
             "idle_minutes": s["idle_minutes"], "status": state,
@@ -236,26 +252,27 @@ def access(token: str, body: CodeBody, request: Request, response: Response):
     return {"ok": True}
 
 
-def _public_url(url: str, token: str, chat_id: str) -> str:
-    return f"/api/public/{token}/r/{chat_id}{url}" if url.startswith("/") else url
+def _public_url(url: str, token: str, chat_id: str, prefix: str = "") -> str:
+    return f"{prefix}/api/public/{token}/r/{chat_id}{url}" if url.startswith("/") else url
 
 
-def public_output(o: dict, token: str, chat_id: str) -> dict | None:
-    """An output as the visitor may see it (None: not for them)."""
+def public_output(o: dict, token: str, chat_id: str, prefix: str = "") -> dict | None:
+    """An output as the visitor may see it (None: not for them). ``prefix``:
+    the path a reverse proxy serves the app under, for the URLs in it."""
     fields = PUBLIC_OUTPUTS.get(o.get("type"))
     if fields is None:
         return None
     out = {"id": o.get("id"), "type": o["type"], "turn": o.get("turn"), "ts": o.get("ts"),
            **{k: o[k] for k in fields if k in o}}
     if out.get("url"):
-        out["url"] = _public_url(out["url"], token, chat_id)
+        out["url"] = _public_url(out["url"], token, chat_id, prefix)
     return out
 
 
-def _public_event(event: dict, token: str, chat_id: str) -> dict | None:
+def _public_event(event: dict, token: str, chat_id: str, prefix: str = "") -> dict | None:
     kind = event.get("kind")
     if kind == "output":
-        out = public_output(event, token, chat_id)
+        out = public_output(event, token, chat_id, prefix)
         return {"kind": "output", **out} if out else None
     if kind in ("turn_start", "turn_done"):
         return {"kind": kind, "turn": event.get("turn")}
@@ -266,10 +283,10 @@ def _public_event(event: dict, token: str, chat_id: str) -> dict | None:
     return None  # traces and internal events stay inside
 
 
-def _sse(bus, token: str, chat_id: str) -> StreamingResponse:
+def _sse(bus, token: str, chat_id: str, prefix: str = "") -> StreamingResponse:
     async def gen():
         async for event in bus.stream():
-            out = _public_event(event, token, chat_id)
+            out = _public_event(event, token, chat_id, prefix)
             if out:
                 yield f"data: {json.dumps(out, ensure_ascii=False, default=str)}\n\n"
     return StreamingResponse(gen(), media_type="text/event-stream",
@@ -301,6 +318,8 @@ def my_conversations(token: str, request: Request, response: Response):
     link = _link(token)
     v = _visitor(request, response, link, token)
     _gate(link, v)
+    if link["settings"].get("fresh_visits"):  # nothing to reopen: each visit starts afresh
+        return []
     engine = get_engine()
     out = []
     for conv in links.list_conversations(link["id"], v["visitor"], limit=50):
@@ -343,7 +362,8 @@ def get_conversation(token: str, chat_id: str, request: Request, response: Respo
     v = _visitor(request, response, link, token)
     _gate(link, v)
     conv, chat = _conversation(link, v, chat_id)
-    outputs = [o for o in (public_output(o, token, chat_id) for o in get_engine().outputs(chat_id)) if o]
+    prefix = auth.forwarded_prefix(request)
+    outputs = [o for o in (public_output(o, token, chat_id, prefix) for o in get_engine().outputs(chat_id)) if o]
     return {**_summary(conv, chat), "outputs": outputs}
 
 
@@ -377,7 +397,7 @@ async def send(token: str, chat_id: str, body: MessageBody, request: Request, re
     except RuntimeError:
         raise HTTPException(409, "Wait for the reply before sending another message.") from None
     links.note_turn(chat_id)
-    return _sse(bus, token, chat_id)
+    return _sse(bus, token, chat_id, auth.forwarded_prefix(request))
 
 
 @public.get("/conversations/{chat_id}/stream")
@@ -390,7 +410,7 @@ async def attach(token: str, chat_id: str, request: Request, response: Response)
     bus = get_engine().live.get(chat_id)
     if bus is None or bus.closed:
         raise HTTPException(404, "No reply in progress.")
-    return _sse(bus, token, chat_id)
+    return _sse(bus, token, chat_id, auth.forwarded_prefix(request))
 
 
 @public.post("/conversations/{chat_id}/end")

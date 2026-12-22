@@ -208,6 +208,18 @@ The search layer between datasets and agents — the thing to compare:
 | **Presentation** | `passages` (numbered, with item ids), `json`, `template` (your Jinja), `brief` (an LLM brief for the situation; map-reduce in batches when large) |
 
 `all` + `brief` is rag_lab's map-reduce (its best); `catalog` its fastest strong method.
+A brief puts the documents first, in a system message, so a server with prompt caching reads
+a library it has seen before from its cache. `brief_batch_chars` is how much goes into one
+call (default 60,000): when everything fits in one batch the brief is a single call, otherwise
+each batch is summarised in parallel and the notes are merged. The retriever's model can set a
+`temperature` for these calls (some local models loop when decoded greedily); a call that
+comes back empty or stuck in a loop is tried once more with sampling.
+
+**Coaching cards** (rag_lab's fastest strong recipe): `scripts/build_cards.py` asks a model for
+a short card per dataset item (what it teaches, steps, when to use it) and stores it in the
+item's `meta.card`; a retriever that maps `text: '{{ item.meta.card }}'` with `method: all`,
+`presentation: brief` and a large `brief_batch_chars` then writes each brief from the whole
+deck in one call. Unchanged items are skipped on a rerun; `--import` reads rag_lab's own cards.
 Embeddings come from a named embedder in settings (default `google/embeddinggemma-300m`
 locally, as in BotBase; or any LiteLLM embeddings API) and are cached in
 `data/embeddings.db`; indexes rebuild when a source dataset's content version changes.
@@ -230,6 +242,19 @@ calls, ~0.1 s once the index is built; `r2mr-catalog` 1 call, ~5 s, ~$0.002;
   `mode.id != 'router'`), `scope_state_key`, `budget`, `placement` (appended under its label,
   or only where the template uses `{{ context.<name> }}`). Retrieved once per turn (again only
   if a mode switch changes the question or scope); traced with the full text.
+  - `gate`: a yes/no question (with `{conversation}`) the retriever's model answers before each
+    turn. Nothing is retrieved until it says yes; after that the context stays on for the chat.
+    Use it to hold an expensive brief back until an intake is done.
+  - `refresh_growth`: keep the retrieved text across turns and fetch it again only when the
+    user has written this much more (0.5 = half as much again). Kept in the server's memory.
+  - `prepare`: build the material in the background between turns, so the user never waits for
+    a slow source (a whole-library brief). While the gate is closed it is built after each reply
+    from the user's second message on, ready for when the gate opens; afterwards a refresh that
+    is due is built in the background too, and the turn uses what it has.
+- **Reply check** — a node's `review`: before a reply of at least `min_chars` is delivered, a
+  model reads the conversation, the named context's material and the draft, and returns the
+  reply to send (prompt placeholders `{conversation}`, `{material}`, `{draft}`). The draft is
+  kept if the check fails or returns something much shorter. Traced as `review`.
 - **Library tools on datasets** — `search_resources` & co. take `backend: datasets` (library id
   = dataset id), or set `knowledge.backend` in settings.
 
@@ -257,6 +282,14 @@ kept for analysis. Under **Simulations** in the web UI:
   ordinary chat (origin `simulation`, watchable live in the chat view, with traces) with a
   throwaway profile so memory agents run. Runs can be cancelled, failed conversations retried,
   finished ones **re-judged** with any rubric. A server restart resumes queued conversations.
+- **Simulation hours** (**Settings → Simulation hours**, off by default) — on a shared server
+  simulations use the same models as people's chats, so they can be kept to a daily window,
+  e.g. 21:00 to 06:00 (a window over midnight; `timezone` empty = the server's clock). A run
+  started outside it is `waiting` and starts by itself when the window opens; when the window
+  closes, conversations that are going finish and the rest wait for the next one. Re-judging
+  and retries wait the same way. Whoever the setting names (admins, or editors too) can tick
+  **Start now** on a new run or release a waiting one; for everyone else that is refused.
+  Systems are pinned when the run is submitted (again after a server restart while it waits).
 
 Per conversation: transcript, turns, how it ended (`persona` / `max_turns` / …), seconds per
 turn, LLM calls and tokens per agent, tools used, retrieval cost, recovery events, simulator
@@ -272,6 +305,14 @@ ones (intake answers as facts; the experts' skills and concepts as expectations,
 rag_lab's alias regexes as checks), a memory follow-up scenario, rag_lab's simulated member
 and BotBase's warehouse-worker persona, and two rubrics (`r2mr-expert`, adapted from rag_lab's
 judge; `core-quality`, from BotBase's simulator).
+
+`scripts/r2mr_coach_update.py` (rerunnable, `--dry-run`) applies rag_lab's findings to the R2MR
+systems: topic loading that is never mentioned to the user, the experts' coaching sequence
+with a prioritised recommendation format, and `r2mr-coach-cards`, which adds a whole-library
+cards brief after the intake (gated, prepared in the background while the person answers the
+intake questions, refreshed when they have written half as much again), and with `--review` a
+reply check. `--self-harm-check` gives a self-harm LLM judge its tested prompt and the last
+four messages as context. Build the cards first with `scripts/build_cards.py`.
 
 ## Team use
 
@@ -298,7 +339,9 @@ everyone's. Simulation runs record who started them.
 **As a shared server:** `venv\Scripts\python run.py --host 0.0.0.0` after creating the
 admin, ideally behind a reverse proxy that adds HTTPS (cookies are marked Secure when the
 proxy sends `X-Forwarded-Proto: https`). Run one server process: version checks, sessions
-and presence live in that process.
+and presence live in that process. The proxy can also serve the whole app under a path of
+another site (see *Under a path of another site* below). FastAPI's own API pages (`/docs`,
+`/openapi.json`) need a signed-in account too.
 
 ### Editing together
 
@@ -351,12 +394,24 @@ treat it as unsafe). The editor's **Try it** panel classifies a message or a rep
 - **Input** — checks each user message before the agents run: `block` (a fixed reply; the agents
   don't run), `inform` (the node's instruction gets a safety note this turn), `add_message` (e.g.
   crisis resources shown first, then the agents answer), `flag` (recorded only).
+  `context_messages` lets the classifier read the last few messages as well as the new one: an
+  LLM judge needs them to read a short answer correctly ("I'll try it tonight"), while
+  classifiers trained on single messages (SAFER) should stay at 0.
 - **Output** — checks each message the node sends before the user sees it, alone or with the
   user's message (`exchange`, as MIRA does): `regenerate` (the node is asked for a different
   reply, up to `max_retries`, then the rule's message replaces it), `replace`, `add_message`,
   `flag`.
 
 Rules match the verdict's categories (e.g. self-harm → crisis message, anything else → block).
+
+**Self-harm: SAFER and the LLM judge.** Measured on the lab server (Inkling 2 Mini as judge),
+on 169 ordinary coaching messages and 34 self-harm messages in two sets: SAFER's Self-harm
+category caught 9 of 34 (the explicit ones; none of the passive or indirect wording such as
+"everyone would be better off without me") with 1 false alarm, and no threshold on its score
+separates the two groups. An LLM judge with `SELF_HARM_PROMPT` (`sbf/safety/classifiers.py`)
+and `context_messages: 4` caught 34 of 34 with no false alarm, in about 2 s per message. The
+same judge with the general prompt and no context flagged 16 of 161 ordinary replies. So the
+crisis message is decided by the judge, and SAFER covers the other harm categories.
 Every verdict is a `guard` trace (debug panel, exports, simulations); guards apply to chat links
 too, and the classifiers a turn used are part of its snapshot.
 
@@ -382,14 +437,45 @@ visitor's conversation. Per link:
 |---|---|
 | **Save transcripts** | On: conversations are ordinary chats (origin `link`) that editors read in the chat view. Off: the conversation (ADK session, transcript, traces) exists only in the server's memory while it is open — nothing is written to disk — and is erased when the visitor ends it, after `idle_minutes` without a message, or on a restart; the link keeps only counts (when, how many turns). |
 | **Remember visitors** | A memory profile per visitor (a random id in a cookie in their browser), so the system's memory agent keeps its anonymous template notes across visits. Off: every conversation starts without memory. |
-| **Page** | Title, welcome, starters (default: the system's UI settings), a notice, and whether visitors must accept it to start (recorded per conversation). |
-| **Access** | Optional access code (stored hashed; 5 wrong tries lock for 15 minutes), expiry, on/off; replacing the URL makes the old one stop working. |
+| **Page** | Title, welcome, starters (default: the system's UI settings), a notice, and whether visitors must accept it to start (recorded per conversation). The system's UI settings also hold a `banner`: one line shown above the chat until the visitor closes it. |
+| **Start fresh on every visit** | Opening or reloading the page always starts a new conversation; earlier ones are never reopened or listed. For a link many people use, perhaps on the same device. Transcripts are still kept for the team if that is on. |
+| **Access** | Optional access code (stored hashed; 5 wrong tries lock for 15 minutes), expiry, on/off; replacing the URL makes the old one stop working. A **short address** (`/c/<name>`, 3–40 letters, digits or hyphens, unique) can be set beside the secret URL, which keeps working; a short name can be guessed, so pair it with an access code. Each address keeps its own browser cookie. |
 | **Limits** | Messages per conversation, messages per minute per visitor, conversations in total. |
+
+Course pages open in a panel beside the chat (over it on a phone): the visitor can drag its
+edge to resize it, pick among the pages shared so far, and reopen it from the header.
 
 Visitors are anonymous: the database keeps a hash of their cookie, never an IP or name. A
 link follows the system's latest saved version — duplicate the system first if a study needs
 it frozen. Others can reach the page only if the server is reachable for them (see *As a
 shared server* above).
+
+**Under a path of another site.** The app works behind a reverse proxy that serves it under
+a path, e.g. `https://example.org/r2mr/`. The proxy strips the path and sends
+`X-Forwarded-Prefix: /r2mr`, `X-Forwarded-Proto` and `X-Forwarded-For`:
+
+```nginx
+location /r2mr/ {
+  rewrite ^/r2mr(/.*)$ $1 break;
+  proxy_pass http://127.0.0.1:5600;
+  proxy_http_version 1.1;
+  proxy_set_header Connection "";
+  proxy_set_header Host $host;
+  proxy_set_header X-Forwarded-For $remote_addr;
+  proxy_set_header X-Forwarded-Proto $scheme;
+  proxy_set_header X-Forwarded-Prefix /r2mr;
+  proxy_buffering off;        # replies stream as server-sent events
+  proxy_read_timeout 700;
+}
+```
+
+That serves everything: the management interface (behind its sign-in; its session cookie is
+scoped to the path, so the host's other sites never receive it) and the chat links
+(`https://example.org/r2mr/c/<token>`). To publish only the chat links, forward only `/c/`,
+`/api/public/`, `/assets/` and `/chat-icon.svg`:
+`location ~ ^/r2mr/(c/|api/public/|assets/|chat-icon\.svg$) { … }`. `X-Forwarded-For` is
+believed only from a proxy or tunnel on the server's own machine, whose visitors are then
+not taken for local ones.
 
 ## Roadmap
 

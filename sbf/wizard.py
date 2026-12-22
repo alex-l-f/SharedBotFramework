@@ -15,6 +15,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from .runtime.builder import CompileError, compile_system
+from .safety.classifiers import SELF_HARM_PROMPT
 from .schemas import (SLUG_PATTERN, AgentDef, ClassifierDef, ContextDef, GuardDef, GuardRule, LinkDef,
                       MemoryConfig, ModelSpec, NodeDef, SystemDef, ToolBinding, UIConfig)
 from .workspace import workspace
@@ -233,9 +234,11 @@ def build(answers: WizardAnswers) -> Draft:
         if s.self_harm_judge and s.crisis_message:
             judge = ClassifierDef(id=_free_classifier_id(f"{sid}-self-harm"), name=f"{answers.name or sid} self-harm judge",
                                   provider="llm", model=ModelSpec(preset="helper"), categories=[SELF_HARM_CATEGORY],
+                                  prompt=SELF_HARM_PROMPT,
                                   description="Catches indirect self-harm and suicidal wording; shows the crisis message.")
             classifiers.append(judge)
             guards.append(GuardDef(id="self_harm_check", classifier=judge.id, node="main", check="input",
+                                   context_messages=4,
                                    rules=[GuardRule(action="add_message", message=s.crisis_message)],
                                    position={"x": -260, "y": -60}))
             # One crisis message per turn: the first guard's crisis rule hands over to the judge.

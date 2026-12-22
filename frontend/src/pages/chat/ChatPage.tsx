@@ -12,6 +12,7 @@ import { DebugPanel } from './DebugPanel';
 import { OutputView } from './OutputView';
 import { statusFromTrace } from './status';
 import { useChat } from './useChat';
+import { withBase } from '../../lib/base';
 
 export function ChatPage() {
   const { systemId = '', chatId } = useParams();
@@ -34,7 +35,7 @@ export function ChatPage() {
   const showViewerRef = useRef(true);
   showViewerRef.current = sys?.ui.show_viewer ?? true;
   const openViewer = useCallback((o: ViewerOutput) => {
-    if (showViewerRef.current && o.url) setViewer({ url: o.url, title: o.title });
+    if (showViewerRef.current && o.url) setViewer({ url: withBase(o.url), title: o.title });
   }, []);
 
   // A remembered profile that no longer exists counts as none.
@@ -213,7 +214,7 @@ export function ChatPage() {
                   item={item}
                   nodeLabel={nodeLabel}
                   showNode={facing.size > 1}
-                  onOpenViewer={sys.ui.show_viewer ? (o) => setViewer({ url: o.url, title: o.title }) : undefined}
+                  onOpenViewer={sys.ui.show_viewer ? (o) => setViewer({ url: withBase(o.url), title: o.title }) : undefined}
                   onRetry={(text) => submit(text)}
                 />
               ))}

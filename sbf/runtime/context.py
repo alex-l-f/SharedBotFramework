@@ -207,6 +207,9 @@ class AgentRun:
     # Injected context per (name, question, scope), so it is retrieved once
     # per change rather than on every model call.
     context_cache: dict[tuple, str] = field(default_factory=dict)
+    # The material the node's instruction last carried, by context name
+    # (what a reply review checks the draft against).
+    context_material: dict[str, str] = field(default_factory=dict)
 
     @property
     def finished(self) -> bool:

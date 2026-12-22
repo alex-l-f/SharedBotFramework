@@ -54,6 +54,9 @@ export function SystemSettingsPanel({
         <Field label="Welcome (markdown)" hint="Shown before the first message">
           <textarea rows={6} value={system.ui.welcome} onChange={(e) => set('ui', { ...system.ui, welcome: e.target.value })} />
         </Field>
+        <Field label="Banner" hint="One line shown above the chat at all times, e.g. what the assistant is not and where to get urgent help">
+          <input value={system.ui.banner ?? ''} onChange={(e) => set('ui', { ...system.ui, banner: e.target.value })} />
+        </Field>
         <FieldGroup label="Starters" hint="Suggested first messages">
           <StringListEditor value={system.ui.starters} onChange={(v) => set('ui', { ...system.ui, starters: v })} addLabel="Add starter" placeholder="Suggested message" />
         </FieldGroup>

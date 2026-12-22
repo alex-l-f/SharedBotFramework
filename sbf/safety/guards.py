@@ -69,7 +69,15 @@ async def check_input(turn: "Turn") -> str | None:
     guards = [g for g in turn.system.guards if g.check == "input"]
     if not guards:
         return None
-    results = await _run(turn, guards, [{"role": "user", "content": turn.user_message}])
+    message = {"role": "user", "content": turn.user_message}
+    earlier = [{"role": m["role"], "content": m["content"]} for m in turn.conversation[:-1]
+               if m.get("role") in ("user", "assistant") and m.get("content")]
+    by_context: dict[int, list[GuardDef]] = {}
+    for g in guards:
+        by_context.setdefault(g.context_messages, []).append(g)
+    results: list[tuple[GuardDef, Verdict]] = []
+    for n, group in by_context.items():
+        results += await _run(turn, group, (earlier[-n:] if n else []) + [message])
     blocked: str | None = None
     for guard, verdict in sorted(results, key=lambda gv: PRIORITY[(matching_rule(*gv) or GuardRule(action="flag")).action]):
         rule = matching_rule(guard, verdict)
@@ -94,7 +102,9 @@ async def deliver_checked(run: "AgentRun", text: str) -> str | None:
     """``deliver_message`` behind the node's output guards. Returns what the
     agent is told (None: delivered as written)."""
     from ..runtime.context import deliver_message
+    from ..runtime.review import review_reply
     turn = run.turn
+    text = await review_reply(run, text)
     guards = [g for g in turn.system.guards if g.check == "output" and g.node == run.node.id]
     if not guards or not text.strip():
         return deliver_message(run, text)

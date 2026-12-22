@@ -123,6 +123,7 @@ export function newGuard(s: SystemDef, classifier: string, node: string, check: 
     node,
     check,
     scope: check === 'output' ? 'exchange' : 'message',
+    context_messages: 0,
     rules: [],
     max_retries: 2,
     enabled: true,

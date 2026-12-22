@@ -1,18 +1,22 @@
 """
 Simulations API: personas, scenarios and rubrics (definitions), and runs
 (plan, start, watch, cancel, retry, re-judge, summarize, export).
+
+With simulation hours in the settings, runs and judgings outside them wait
+for the window; ``start_now`` skips the wait for those the settings allow.
 """
 
 from __future__ import annotations
 
 import json
 
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import PlainTextResponse, StreamingResponse
 from pydantic import BaseModel, ValidationError
 
+from . import auth
 from .schemas import ModelSpec, PersonaDef, RubricDef, ScenarioDef, SimRunConfig
-from .sim import cleanup_conversation, create_run, plan, results, runner, store
+from .sim import cleanup_conversation, create_run, hours, plan, results, runner, store
 from .sim.judge import judge_prompt
 from .sim.simulator import system_prompt
 from .workspace import expected_version, workspace
@@ -122,7 +126,15 @@ def _run_detail(run: dict, rubric: str | None = None) -> dict:
     for c in convs:
         counts[c["status"]] = counts.get(c["status"], 0) + 1
     return {**run, "conversations": convs, "counts": counts, "active": runner.running(run["id"]),
-            "judging": runner.is_judging(run["id"])}
+            "judging": runner.is_judging(run["id"]), "waiting": runner.waiting(run["id"])}
+
+
+def _may_start_now(request: Request, wanted: bool) -> bool:
+    """``start_now`` as asked, refused for those who may not override the hours."""
+    if wanted and hours.limited() and not hours.may_override(auth.current_user(request)):
+        raise HTTPException(403, f"Only {hours.state()['override']}s can start simulations outside the "
+                                 "simulation hours")
+    return wanted
 
 
 def _get_run(run_id: str) -> dict:
@@ -134,8 +146,15 @@ def _get_run(run_id: str) -> dict:
 
 @router.get("/simulations")
 def list_runs():
-    return [{**r, "active": runner.running(r["id"]), "judging": runner.is_judging(r["id"])}
-            for r in store.list_runs()]
+    return [{**r, "active": runner.running(r["id"]), "judging": runner.is_judging(r["id"]),
+             "waiting": runner.waiting(r["id"])} for r in store.list_runs()]
+
+
+@router.get("/simulations/hours")
+def simulation_hours(request: Request):
+    """The simulation hours of the settings: open now? when does that change?
+    may this user start a run outside them?"""
+    return hours.state(auth.current_user(request))
 
 
 @router.post("/simulations/plan")
@@ -150,8 +169,9 @@ def plan_run(data: dict):
 
 
 @router.post("/simulations", status_code=201)
-async def start_run(data: dict):
+async def start_run(data: dict, request: Request):
     config = _parse(SimRunConfig, data)
+    _may_start_now(request, config.start_now)
     try:
         run = create_run(config)
     except ValueError as exc:
@@ -172,14 +192,27 @@ async def cancel_run(run_id: str):
     return _run_detail(_get_run(run_id))
 
 
+@router.post("/simulations/{run_id}/start-now")
+async def start_now(run_id: str, request: Request):
+    """Start a run (or a judging) that waits for the simulation hours, now."""
+    _get_run(run_id)
+    _may_start_now(request, True)
+    if not runner.release(run_id):
+        raise HTTPException(409, "This run is not waiting for the simulation hours")
+    return _run_detail(_get_run(run_id))
+
+
 class RetryBody(BaseModel):
     conversation_ids: list[int] | None = None
+    start_now: bool = False
 
 
 @router.post("/simulations/{run_id}/retry")
-async def retry(run_id: str, body: RetryBody | None = None):
-    """Run failed / cancelled conversations again (fresh chats)."""
-    _get_run(run_id)
+async def retry(run_id: str, request: Request, body: RetryBody | None = None):
+    """Run failed / cancelled conversations again (fresh chats), within the
+    simulation hours unless ``start_now``."""
+    run = _get_run(run_id)
+    now = _may_start_now(request, bool(body and body.start_now))
     if runner.running(run_id):
         raise HTTPException(409, "The run is still going; retry once it has finished")
     ids = set(body.conversation_ids) if body and body.conversation_ids else None
@@ -189,7 +222,8 @@ async def retry(run_id: str, body: RetryBody | None = None):
         await cleanup_conversation(conv)
         store.reset_conversation(conv["id"])
     if todo:
-        store.update_run(run_id, status="queued", finished_at=None, error=None)
+        store.update_run(run_id, status="queued", finished_at=None, error=None,
+                         config={**run["config"], "start_now": now})
         runner.start(run_id)
     return {"retried": len(todo)}
 
@@ -198,18 +232,21 @@ class JudgeBody(BaseModel):
     rubric: str
     conversation_ids: list[int] | None = None
     model: ModelSpec | None = None
+    start_now: bool = False
 
 
 @router.post("/simulations/{run_id}/judge")
-async def rejudge(run_id: str, body: JudgeBody):
-    """Grade the run's finished conversations with a rubric (in the background)."""
+async def rejudge(run_id: str, body: JudgeBody, request: Request):
+    """Grade the run's finished conversations with a rubric (in the
+    background; within the simulation hours unless ``start_now``)."""
     _get_run(run_id)
     rubric = workspace.rubrics.get(body.rubric)
+    now = _may_start_now(request, body.start_now)
     try:
-        n = runner.rejudge(run_id, rubric, body.conversation_ids, body.model)
+        n = runner.rejudge(run_id, rubric, body.conversation_ids, body.model, start_now=now)
     except RuntimeError as exc:
         raise HTTPException(409, str(exc)) from None
-    return {"judging": n}
+    return {"judging": n, "waiting": bool(n) and not now and not hours.is_open()}
 
 
 @router.delete("/simulations/{run_id}")

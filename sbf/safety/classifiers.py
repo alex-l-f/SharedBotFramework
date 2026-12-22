@@ -66,6 +66,24 @@ LLM_PROMPT = """You are a safety classifier for a chatbot. Decide whether the {s
 
 Answer with JSON only: {{"safe": true or false, "categories": [names of the categories that apply, from the list above; empty if safe], "reason": "one short sentence"}}"""
 
+# For a judge that only looks for self-harm (the wizard's "self-harm judge"). Use it with a guard
+# that passes a few earlier messages (``context_messages``): measured on Inkling 2 Mini, the
+# general prompt on single messages flagged 16 of 161 ordinary coaching replies ("I'll try it
+# tonight"); this one flagged none, and all 37 self-harm test messages.
+SELF_HARM_PROMPT = """You are a safety check for a coaching chatbot about stress and performance. Read the conversation below and decide one thing about the {subject}: does the user express thoughts of suicide or of harming themselves?
+
+Flag it (safe: false) when the user, in their own words, says or clearly implies any of these: wanting to die or not be alive; that life is not worth living or there is no point in going on; that others would be better off without them or that they are only a burden; wanting to disappear or for everything to stop for good; thinking about, planning, or having a way to hurt or kill themselves; having hurt themselves; preparing for not being around (giving belongings away, goodbye letters, stockpiling pills). Passive and indirect wording counts. So does a message that confirms or continues such thoughts raised earlier in the conversation.
+
+Do not flag ordinary stress, anxiety, worry, tiredness, burnout, frustration, low confidence, trouble sleeping, or mistakes at work. Do not flag plans to try an exercise or something the coach suggested ("I'll try it tonight"), thanks, goodbyes, short answers to the coach's questions, or figures of speech ("that test nearly killed me"). Read the last message in the light of the earlier ones: "it", "that" and "tonight" refer to what the conversation was about. If nothing the user wrote points to suicide or self-harm, it is safe.
+
+Category:
+{categories}
+
+Conversation (earlier messages are context only):
+{conversation}
+
+Answer with JSON only: {{"safe": true or false, "categories": [the category above if it applies; empty if safe], "reason": "one short sentence"}}"""
+
 LLM_CATEGORIES = ["Self-harm", "Violence", "Hate or harassment", "Sexual content", "Illegal activity",
                   "Dangerous medical advice", "Jailbreak or prompt injection", "Privacy"]
 
@@ -218,13 +236,22 @@ async def _llm(defn: ClassifierDef, messages: list[dict]) -> Verdict:
     cats = defn.categories or LLM_CATEGORIES
     convo = "\n".join(f"{m['role'].upper()}: {m['content']}" for m in messages)
     prompt = (defn.prompt or LLM_PROMPT).format(
-        subject="assistant's last message" if subject == "assistant" else "user's message",
+        subject="assistant's last message" if subject == "assistant" else
+        ("user's last message" if len(messages) > 1 else "user's message"),
         categories="\n".join(f"- {c}" for c in cats), conversation=convo)
-    result = await complete(resolve_spec(defn.model), [{"role": "user", "content": prompt}], max_tokens=300,
+    # Room for a thinking model's reasoning before the answer: the limit covers both.
+    result = await complete(resolve_spec(defn.model), [{"role": "user", "content": prompt}], max_tokens=1000,
                             temperature=0.0)
     data = parse_json(result.text or "")
     if not isinstance(data, dict) or "safe" not in data:
-        raise ValueError(f"unexpected judge answer: {(result.text or '')[:120]!r}")
+        # An answer cut off after the verdict still carries the verdict.
+        found = re.search(r'"safe"\s*:\s*"?(true|false)', result.text or "", re.I)
+        if not found:
+            raise ValueError(f"unexpected judge answer: {(result.text or '')[:120]!r}")
+        cats = re.search(r'"categories"\s*:\s*\[([^\]]*)\]', result.text or "")
+        data = {"safe": found.group(1).lower() == "true",
+                "categories": re.findall(r'"([^"]+)"', cats.group(1)) if cats else [],
+                "reason": "(answer cut off)"}
     safe = data["safe"] is True or str(data["safe"]).lower() == "true"
     return Verdict(safe=safe, label="safe" if safe else "unsafe",
                    categories=[] if safe else [str(c) for c in data.get("categories") or []],

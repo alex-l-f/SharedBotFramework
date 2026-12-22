@@ -200,6 +200,7 @@ export function retrieverPayload(r: RetrieverDef): RetrieverDef {
     template: r.template,
     json_fields: r.json_fields,
     brief_prompt: r.brief_prompt,
+    brief_batch_chars: r.brief_batch_chars ?? 60000,
     model: compactModel(r.model),
     embedder: r.embedder,
     notes: r.notes,
@@ -270,6 +271,7 @@ export function simConfigPayload(c: SimRunConfig): SimRunConfig {
     name: c.name.trim(),
     simulator_model: isEmptyModel(c.simulator_model) ? null : compactModel(c.simulator_model),
     judge_model: isEmptyModel(c.judge_model) ? null : compactModel(c.judge_model),
+    start_now: !!c.start_now,
   };
 }
 
@@ -441,6 +443,7 @@ export function newSimConfig(): SimRunConfig {
     simulator_model: null,
     judge_model: null,
     notes: '',
+    start_now: false,
   };
 }
 

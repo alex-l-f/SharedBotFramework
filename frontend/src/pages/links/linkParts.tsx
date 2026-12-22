@@ -4,11 +4,13 @@
 import { useEffect, useState } from 'react';
 import { Badge, type Tone } from '../../components/ui';
 import type { ChatLink, ChatLinkSettings, ChatLinkStatus } from '../../types';
+import { withBase } from '../../lib/base';
 
 /** A new link's settings (the server's defaults). */
 export const DEFAULT_LINK_SETTINGS: ChatLinkSettings = {
   save_transcripts: true,
   remember_visitors: false,
+  fresh_visits: false,
   title: '',
   welcome: null,
   starters: null,
@@ -22,7 +24,7 @@ export const DEFAULT_LINK_SETTINGS: ChatLinkSettings = {
 };
 
 /** The address visitors open. */
-export const linkUrl = (l: Pick<ChatLink, 'path'>) => window.location.origin + l.path;
+export const linkUrl = (l: Pick<ChatLink, 'path'>) => window.location.origin + withBase(l.path);
 
 const STATUS: Record<ChatLinkStatus, { tone: Tone; label: string; title: string }> = {
   active: { tone: 'ok', label: 'active', title: 'Visitors can chat' },
